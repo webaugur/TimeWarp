@@ -182,6 +182,8 @@ fn paint_masked(
                 for side in [
                     Rect::from_min_max(screen.min, Pos2::new(window.left(), screen.bottom())),
                     Rect::from_min_max(Pos2::new(window.right(), screen.top()), screen.max),
+                    // Under the window: the stage and the ivy strip.
+                    Rect::from_min_max(Pos2::new(window.left(), window.bottom()), Pos2::new(window.right(), screen.bottom())),
                 ] {
                     let clipped = painter.with_clip_rect(side);
                     clipped.rect_filled(side, 0.0, Color32::BLACK);
@@ -600,7 +602,8 @@ fn paint_status(painter: &Painter, layout: &KioskLayout, model: &KioskModel) {
     // The old ceiling was ((height - 4) / 8), at most 2.4. About 12% smaller,
     // still in the same range as the board lamps.
     let previous = ((bar.height() - 4.0) / 8.0).clamp(1.4, 2.4);
-    let pitch = (previous * 0.88).clamp(1.3, 2.2);
+    // Landscape: the status line is the LED marquee on the stage, at the board pitch.
+    let pitch = if layout.landscape { layout.pitch } else { (previous * 0.88).clamp(1.3, 2.2) };
     matrix::paint_board(painter, bar, pitch, layout.radius);
     let y = bar.center().y - pitch * 3.5;
     let version = StatusLine::version_text();

@@ -76,6 +76,9 @@ pub struct Geometry {
     pub left: Rect,
     pub right: Rect,
     pub unit: f32,
+    /// Landscape stage layout: one continuous brass rail and ivy vine along
+    /// the whole bottom edge, joining the two bottom corner pieces.
+    pub ivy: bool,
 }
 
 impl Geometry {
@@ -93,10 +96,17 @@ impl Geometry {
             left: Rect::from_min_max(screen.min, Pos2::new(left_edge, screen.bottom())),
             right: Rect::from_min_max(Pos2::new(right_edge, screen.top()), screen.max),
             unit,
+            ivy: false,
         })
     }
 
     pub fn for_layout(screen: Rect, layout: &KioskLayout) -> Option<Self> {
+        if let (Some(window), Some(_)) = (layout.window, layout.stage) {
+            // Landscape: the bands are everything beside the window.
+            let unit = (screen.height() / 1080.0).clamp(0.35, 4.0);
+            let gap = KEEP_OUT * unit;
+            return Self::new(screen, window.left() + gap, window.right() - gap).map(|g| Self { ivy: true, ..g });
+        }
         let left = layout.status.left().min(layout.center.x - crate::gauges::TROUGH_OUT * layout.radius);
         let right = layout.status.right().max(layout.center.x + crate::gauges::TROUGH_OUT * layout.radius);
         Self::new(screen, left, right)
@@ -115,6 +125,9 @@ pub fn paint_backdrop(painter: &Painter, screen: Rect, layout: &KioskLayout) {
         paint_image_cover(painter, screen, &image);
     }
     paint_frame(painter, &geo);
+    if geo.ivy {
+        paint_bottom_ivy(painter, &geo);
+    }
 }
 
 /// The backdrop image alone (no frame), for the layer under the TV's video
@@ -327,7 +340,8 @@ fn paint_frame(painter: &Painter, geo: &Geometry) {
         let x0 = m + arm_w + 30.0 * u;
         let x1 = band.width() - 18.0 * u;
         if x1 - x0 > 70.0 * u {
-            for bottom in [false, true] {
+            let edges: &[bool] = if geo.ivy { &[false] } else { &[false, true] };
+            for &bottom in edges {
                 let map = Map {
                     origin: Pos2::new(origin_x, if bottom { band.bottom() } else { band.top() }),
                     sx,
@@ -345,6 +359,37 @@ fn paint_frame(painter: &Painter, geo: &Geometry) {
             }
         }
     }
+}
+
+/// The bottom ivy strip: a brass rail joining the two bottom corner arms and
+/// one vine running the full width above it, the same brass as the frame.
+fn paint_bottom_ivy(painter: &Painter, geo: &Geometry) {
+    let u = geo.unit;
+    let m = 16.0 * u;
+    let t = 7.0 * u;
+    let left = geo.left.left();
+    let right = geo.right.right();
+    let bottom = geo.left.bottom();
+    let arm_w = (geo.left.width() * 0.44).max(60.0 * u);
+    let map = Map { origin: Pos2::new(left, bottom), sx: 1.0, sy: -1.0 };
+    let width = right - left;
+    // Rail between the corner arms (they overlap it a little, so the joint is hidden).
+    let (x0, x1) = (m + arm_w - 6.0 * u, width - m - arm_w + 6.0 * u);
+    for (grow, alpha) in [(4.0 * u, 26u8), (2.5 * u, 40), (1.2 * u, 64)] {
+        let d = 2.0 * u;
+        gradient_quad(painter, &map, (x0, m - grow - d, x1, m + t + grow - d), false, |_| Color32::from_black_alpha(alpha));
+    }
+    gradient_quad(painter, &map, (x0, m, x1, m + t), false, brass);
+    let line = |a: Pos2, b: Pos2, color: Color32, w: f32| {
+        painter.add(Shape::line_segment([map.p(a), map.p(b)], Stroke::new(w, color)));
+    };
+    let o = 0.5 * u.max(1.0);
+    line(Pos2::new(x0, m - o), Pos2::new(x1, m - o), Color32::from_rgba_unmultiplied(0x20, 0x12, 0x05, 230), 1.2);
+    line(Pos2::new(x0, m + t + o), Pos2::new(x1, m + t + o), Color32::from_rgba_unmultiplied(0x10, 0x08, 0x02, 150), 1.4);
+    line(Pos2::new(x0, m + t * 0.62), Pos2::new(x1, m + t * 0.62), Color32::from_rgba_unmultiplied(0xff, 0xea, 0xb0, 150), 0.9);
+    // Ivy above the rail, corner fleur to corner fleur.
+    let start = 110.0 * u;
+    paint_vine(painter, &map, u, Pos2::new(start, m + t + 13.0 * u), Vec2::new(1.0, 0.0), width - 2.0 * start, 8.0 * u);
 }
 
 /// Mesh quad strip between two rails, colored across by `color_at(0..1)`.

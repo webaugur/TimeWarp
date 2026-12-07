@@ -51,9 +51,44 @@ pub struct KioskLayout {
     pub stage: Option<Rect>,
 }
 
-/// Stage height and its gap above the status bar, in pixels at 1080 p.
-pub const STAGE_HEIGHT: f32 = 40.0;
+/// Stage height, its brass top face, and the gap above it to the boards, in pixels at 1080 p.
+pub const STAGE_HEIGHT: f32 = 64.0;
+pub const STAGE_TOP_FACE: f32 = 12.0;
 const STAGE_GAP: f32 = 10.0;
+/// Brass ivy strip along the bottom edge, under the stage (pixels at 1080 p).
+pub const LANDSCAPE_IVY: f32 = 46.0;
+/// Landscape dial: gap above the year wheel, and between the gear train and the stage.
+const LANDSCAPE_DIAL_TOP: f32 = 20.0;
+const WHEEL_GAP: f32 = 6.0;
+/// Reach of the brass wheels around the dial center, in face radii: above
+/// (year wheel tips and shadow), below (the day train), and to each side.
+pub const WHEEL_ABOVE: f32 = 1.42;
+pub const WHEEL_BELOW: f32 = 2.16;
+pub const WHEEL_HALF: f32 = 1.43;
+
+/// Board lamp pitch in landscape: 1.5x what the column (portrait-style)
+/// boards would get on this screen, independent of the smaller landscape dial.
+pub fn landscape_pitch(viewport: egui::Vec2) -> f32 {
+    crate::matrix::frame_pitch(fit_diameter(viewport) * 0.5) * LANDSCAPE_TEXT_SCALE
+}
+
+/// Dial center and diameter for the landscape layout: the largest dial whose
+/// year wheel, day train, boards, stage and ivy strip all fit. `None` when
+/// the screen is not wide enough (then the column placement applies).
+pub fn landscape_placement(viewport: egui::Vec2) -> Option<(Pos2, f32)> {
+    if viewport.x <= viewport.y || !landscape_allowed() {
+        return None;
+    }
+    let unit = (viewport.y / 1080.0).clamp(0.35, 4.0);
+    let stage_top = viewport.y - (LANDSCAPE_IVY + STAGE_HEIGHT) * unit;
+    let top = LANDSCAPE_DIAL_TOP * unit;
+    let budget = stage_top - WHEEL_GAP * unit - top;
+    let r = budget / (WHEEL_ABOVE + WHEEL_BELOW);
+    let center = Pos2::new(viewport.x * 0.5, top + WHEEL_ABOVE * r);
+    let screen = Rect::from_min_size(Pos2::ZERO, viewport);
+    let layout = KioskLayout::column(screen, center, 2.0 * r).to_landscape(screen)?;
+    Some((layout.center, 2.0 * layout.radius))
+}
 /// The stage ends this far from each screen edge, clear of the corner fleur-de-lis.
 pub const STAGE_SIDE_INSET: f32 = 100.0;
 
@@ -91,42 +126,54 @@ impl KioskLayout {
             return None;
         }
         let unit = (screen.height() / 1080.0).clamp(0.35, 4.0);
+        let r = self.radius;
         let keep_out = crate::frame::KEEP_OUT * unit;
-        let half = crate::gauges::TROUGH_OUT * self.radius;
-        let col_left = self.status.left().min(self.center.x - half);
-        let col_right = self.status.right().max(self.center.x + half);
-        let inner_left = col_left - keep_out;
-        let inner_right = col_right + keep_out;
-        let min_side = LANDSCAPE_MIN_SIDE * unit;
-        if inner_left - screen.left() < min_side || screen.right() - inner_right < min_side {
-            return None;
-        }
+        let half = WHEEL_HALF * r;
+        let inner_left = self.center.x - half - keep_out;
+        let inner_right = self.center.x + half + keep_out;
         let side = LANDSCAPE_SIDE_INSET * unit;
         // Each board must hold the clock heading on one line at the larger pitch.
-        let pitch = crate::matrix::frame_pitch(self.radius) * LANDSCAPE_TEXT_SCALE;
+        let pitch = landscape_pitch(screen.size());
         let need = LANDSCAPE_MIN_CELLS * crate::matrix::cell(pitch) + 1.4 * pitch;
         if inner_left - (screen.left() + side) < need || (screen.right() - side) - inner_right < need {
             return None;
         }
-        let top = screen.top() + LANDSCAPE_TOP_INSET * unit;
-        let stage_bottom = self.status.top() - STAGE_GAP * unit;
+        // Bottom to top: the brass ivy strip along the bottom edge, the stage
+        // with its marquee, then the boards and the window.
+        let stage_bottom = screen.bottom() - LANDSCAPE_IVY * unit;
         let stage = Rect::from_min_max(
             Pos2::new(screen.left() + STAGE_SIDE_INSET * unit, stage_bottom - STAGE_HEIGHT * unit),
             Pos2::new(screen.right() - STAGE_SIDE_INSET * unit, stage_bottom),
         );
-        let bottom = (screen.bottom() - LANDSCAPE_TOP_INSET * unit).min(stage.top() - STAGE_GAP * unit);
+        // The dial and the whole gear train must stand above the stage.
+        if self.center.y + WHEEL_BELOW * r > stage.top() - WHEEL_GAP * unit + 1.0
+            || self.center.y - WHEEL_ABOVE * r < screen.top() - 1.0
+        {
+            return None;
+        }
+        let top = screen.top() + LANDSCAPE_TOP_INSET * unit;
+        let bottom = stage.top() - STAGE_GAP * unit;
         let boxes = [
             Rect::from_min_max(Pos2::new(screen.left() + side, top), Pos2::new(inner_left, bottom)),
             Rect::from_min_max(Pos2::new(inner_right, top), Pos2::new(screen.right() - side, bottom)),
         ];
-        let shadow = board_shadow_px(self.radius);
+        let shadow = board_shadow_px(r);
         let window = Rect::from_min_max(
             Pos2::new(boxes[0].right() + shadow + 1.0, screen.top()),
-            Pos2::new(boxes[1].left() - shadow - 1.0, screen.bottom()),
+            Pos2::new(boxes[1].left() - shadow - 1.0, stage.top()),
+        );
+        // The status line becomes the LED marquee on the stage's front face.
+        let face_top = stage.top() + STAGE_TOP_FACE * unit;
+        let marquee_h = 10.0 * pitch;
+        let mid = 0.5 * (face_top + stage.bottom());
+        let status = Rect::from_min_max(
+            Pos2::new(stage.left() + 16.0 * unit, mid - marquee_h * 0.5),
+            Pos2::new(stage.right() - 16.0 * unit, mid + marquee_h * 0.5),
         );
         Some(Self {
             boxes,
             pitch,
+            status,
             landscape: true,
             window: Some(window),
             stage: Some(stage),

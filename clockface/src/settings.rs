@@ -139,6 +139,13 @@ impl Settings {
         } else {
             1.0
         };
+        // Wide screens (the TV): the landscape layout places the dial so the
+        // brass wheels, side boards and stage all fit (issue #76).
+        if !self.diameter_explicit && self.center_x.is_none() && self.center_y.is_none() && self.top_pad.is_none() {
+            if let Some((center, diameter)) = crate::layout::landscape_placement(viewport) {
+                return (center, diameter * scale);
+            }
+        }
         let top_pad = self.top_pad_for(viewport);
         let side_pad = self.side_pad.max(0.0);
         let diameter = if self.diameter_explicit {
@@ -590,6 +597,13 @@ mod tests {
     #[test]
     fn omitted_diameter_fits_a_1080p_frame_and_a_desktop_window() {
         let settings = Settings::default();
+        if let Some(wide) = crate::layout::landscape_placement(egui::vec2(1920.0, 1080.0)) {
+            // The TV's landscape layout places the dial itself (see layout.rs tests).
+            assert_eq!(settings.placement(egui::vec2(1920.0, 1080.0)), wide);
+        }
+        // The column placement (landscape off): the old budget.
+        let mut settings = settings;
+        settings.top_pad = Some(settings.top_pad_for(egui::vec2(1920.0, 1080.0)));
         let (center, diameter) = settings.placement(egui::vec2(1920.0, 1080.0));
         let column = crate::layout::preferred_column_height(diameter);
         assert!(

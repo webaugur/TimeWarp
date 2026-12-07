@@ -1065,18 +1065,21 @@ mod tests {
         assert!(layout.landscape);
         assert_eq!(layout.center, column.center);
         assert_eq!(layout.radius, column.radius);
-        assert_eq!(layout.status, column.status);
         let [left, right] = layout.boxes;
-        assert!(left.right() < column.boxes[0].left() && right.left() > column.boxes[1].right());
+        assert!(left.right() < center.x - 1.4 * layout.radius && right.left() > center.x + 1.4 * layout.radius);
         assert!(left.height() > 0.75 * height as f32, "nearly full height: {left:?}");
         let stage = layout.stage.expect("landscape has a stage");
         assert!(left.bottom() < stage.top() && right.bottom() < stage.top());
-        assert!(stage.bottom() < layout.status.top());
+        assert!(stage.contains_rect(layout.status), "the marquee is on the stage");
+        // Dial, wheels and everything else on screen.
+        assert!(center.y - crate::layout::WHEEL_ABOVE * layout.radius >= 0.0);
+        assert!(center.y + crate::layout::WHEEL_BELOW * layout.radius <= stage.top());
         assert!(stage.left() < left.left() + 20.0 && stage.right() > right.right() - 20.0);
-        assert!((layout.pitch / column.pitch - 1.5).abs() < 1e-4);
+        let column_pitch = crate::matrix::frame_pitch(crate::layout::fit_diameter(viewport) * 0.5);
+        assert!((layout.pitch / column_pitch - 1.5).abs() < 1e-4);
         eprintln!(
             "landscape center {:?} radius {:.1} left {:?} right {:?} status {:?} window {:?} pitch {:.3} (column {:.3})",
-            layout.center, layout.radius, left, right, layout.status, layout.window, layout.pitch, column.pitch
+            layout.center, layout.radius, left, right, layout.status, layout.window, layout.pitch, column_pitch
         );
         eprintln!("stage {:?}", layout.stage);
         let model = KioskModel::for_screenshot(screenshot_time(), &settings.place);
