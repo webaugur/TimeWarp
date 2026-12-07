@@ -687,7 +687,7 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(383.0, 250.0));
         let pitch = 2.7;
         let lamps = unlit_lamp_count(rect, pitch);
-        let started = std::time::Instant::now();
+        let started = web_time::Instant::now();
         let mesh = legacy_unlit_mesh(rect, pitch);
         let built = started.elapsed();
         eprintln!(

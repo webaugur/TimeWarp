@@ -31,6 +31,8 @@ mod sun_image;
 mod swatch;
 mod timewarp;
 mod weather;
+#[cfg(all(target_arch = "wasm32", feature = "web"))]
+mod web;
 
 pub use api::{spawn as spawn_api, run_api_only, ApiHandle, ApiSnapshot};
 pub use chime::{start as start_audio, SoundFault};

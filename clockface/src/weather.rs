@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Datelike;
 use serde::{Deserialize, Serialize};

@@ -9,7 +9,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use egui::{Context, Painter, Pos2, Rect, TextureHandle, TextureOptions};
 
@@ -372,10 +373,13 @@ fn hub() -> &'static Hub {
     HUB.get_or_init(|| {
         let (job_tx, job_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::Builder::new()
             .name("clockface-plate".into())
             .spawn(move || worker_loop(job_rx, done_tx))
             .expect("clockface plate thread");
+        #[cfg(target_arch = "wasm32")]
+        let _ = (job_rx, done_tx);
         Hub {
             tx: Mutex::new(job_tx),
             rx: Mutex::new(done_rx),
@@ -387,59 +391,62 @@ fn hub() -> &'static Hub {
 fn worker_loop(rx: Receiver<Job>, tx: Sender<Done>) {
     let mut raster = SoftwareRaster::new();
     while let Ok(job) = rx.recv() {
-        let started = Instant::now();
-        let pixels = if clock_only(job.layers) {
-            match raster.paint_clock_strip(
-                job.width,
-                job.height,
-                job.center,
-                job.diameter,
-                &job.model,
-            ) {
-                Ok(patch) => PlatePixels::Parts(vec![patch]),
-                Err(err) => {
-                    eprintln!("clockface plate: {err}");
-                    PlatePixels::Parts(Vec::new())
-                }
-            }
-        } else if face_bits(job.layers) == 0 {
-            match raster.paint_light(
-                job.width,
-                job.height,
-                job.center,
-                job.diameter,
-                &job.model,
-                job.layers,
-            ) {
-                Ok(patches) => PlatePixels::Parts(patches),
-                Err(err) => {
-                    eprintln!("clockface plate: {err}");
-                    PlatePixels::Parts(Vec::new())
-                }
-            }
-        } else {
-            match raster.paint_static(job.width, job.height, job.center, job.diameter, &job.model) {
-                Ok(rgba) => PlatePixels::Full(rgba),
-                Err(err) => {
-                    eprintln!("clockface plate: {err}");
-                    PlatePixels::Full(Vec::new())
-                }
-            }
-        };
-        let raster_ms = started.elapsed().as_secs_f64() * 1000.0;
-        if tx
-            .send(Done {
-                id: job.id,
-                width: job.width,
-                height: job.height,
-                layers: job.layers,
-                raster_ms,
-                pixels,
-            })
-            .is_err()
-        {
+        if tx.send(run_job(&mut raster, job)).is_err() {
             break;
         }
+    }
+}
+
+/// One plate job. The worker thread runs it natively; the web build has no
+/// threads and runs it inline on the UI thread.
+fn run_job(raster: &mut SoftwareRaster, job: Job) -> Done {
+    let started = Instant::now();
+    let pixels = if clock_only(job.layers) {
+        match raster.paint_clock_strip(
+            job.width,
+            job.height,
+            job.center,
+            job.diameter,
+            &job.model,
+        ) {
+            Ok(patch) => PlatePixels::Parts(vec![patch]),
+            Err(err) => {
+                eprintln!("clockface plate: {err}");
+                PlatePixels::Parts(Vec::new())
+            }
+        }
+    } else if face_bits(job.layers) == 0 {
+        match raster.paint_light(
+            job.width,
+            job.height,
+            job.center,
+            job.diameter,
+            &job.model,
+            job.layers,
+        ) {
+            Ok(patches) => PlatePixels::Parts(patches),
+            Err(err) => {
+                eprintln!("clockface plate: {err}");
+                PlatePixels::Parts(Vec::new())
+            }
+        }
+    } else {
+        match raster.paint_static(job.width, job.height, job.center, job.diameter, &job.model) {
+            Ok(rgba) => PlatePixels::Full(rgba),
+            Err(err) => {
+                eprintln!("clockface plate: {err}");
+                PlatePixels::Full(Vec::new())
+            }
+        }
+    };
+    let raster_ms = started.elapsed().as_secs_f64() * 1000.0;
+    Done {
+        id: job.id,
+        width: job.width,
+        height: job.height,
+        layers: job.layers,
+        raster_ms,
+        pixels,
     }
 }
 
@@ -539,6 +546,19 @@ impl PlateEngine {
             diameter: self.diameter,
             model: model.clone(),
         };
+        #[cfg(target_arch = "wasm32")]
+        {
+            thread_local! {
+                static RASTER: std::cell::RefCell<SoftwareRaster> =
+                    std::cell::RefCell::new(SoftwareRaster::new());
+            }
+            let done = RASTER.with(|r| run_job(&mut r.borrow_mut(), job));
+            hub().held.lock().expect("plate results").push(done);
+            self.busy = true;
+            self.inflight = id;
+            return;
+        }
+        #[allow(unreachable_code)]
         match hub().tx.lock() {
             Ok(tx) => {
                 if tx.send(job).is_ok() {

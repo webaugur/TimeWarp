@@ -7,6 +7,9 @@ description = "Roman-numeral grandfather-clock kiosk (eframe/egui glow, optional
 license = "MIT"
 
 # glow (OpenGL / GLES) is the desktop and KMS renderer. wgpu is not enabled.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [features]
 default = ["desktop"]
 # X11 / Wayland window via eframe and winit.
@@ -16,6 +19,12 @@ desktop = ["dep:eframe"]
 # leds-spi is the WS281x writer on /dev/spidev. The Pi image turns it on with kms.
 kms = ["eboard", "leds-spi"]
 leds-spi = []
+# Browser build (wasm32-unknown-unknown, eframe web runner, glow on WebGL1/2).
+# Data comes from the clockface JSON API, not subprocesses. See web/README.md.
+# Thin TV build: the page shows /api/v1/plate.png (rasterized by the API host)
+# under a transparent canvas, and the wasm draws only the live hands.
+web-thin = ["web"]
+web = ["dep:eframe", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys", "dep:js-sys", "chrono/wasmbind"]
 
 [dependencies]
 chrono = { version = "0.4.38", default-features = false, features = ["clock", "std"] }
@@ -29,8 +38,15 @@ toml = "0.8"
 resvg = "0.45"
 tiny-skia = "0.11"
 usvg = "0.45"
+web-time = "1"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "symphonia-flac", "wav"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # auto tries KMS then linuxfb. viv-fb is i.MX6, not the Pi, so it stays off.
 eboard = { version = "0.3", optional = true, default-features = false, features = ["kms", "linuxfb", "input-evdev", "default_fonts"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["Window", "Document", "HtmlCanvasElement", "Request", "RequestInit", "RequestMode", "Response", "Performance", "console"] }

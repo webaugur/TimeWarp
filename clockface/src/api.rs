@@ -64,6 +64,20 @@ pub struct ApiSnapshot {
     pub chime: ChimeDto,
     pub status: StatusDto,
     pub cycles_color: Option<String>,
+    /// Native weather and calendar for `/api/v1/raw`, which the web build reads.
+    #[serde(skip)]
+    pub raw_weather: Option<WeatherReport>,
+    #[serde(skip)]
+    pub raw_events: Vec<CalendarEvent>,
+    /// The rest of the kiosk model, so `/api/v1/plate.png` paints what the Pi paints.
+    #[serde(skip)]
+    pub raw_place: Option<Place>,
+    #[serde(skip)]
+    pub raw_sky: Option<DaySky>,
+    #[serde(skip)]
+    pub raw_cycles: Option<crate::cycles::CycleTable>,
+    #[serde(skip)]
+    pub raw_status: Option<StatusLine>,
 }
 
 impl ApiSnapshot {
@@ -92,6 +106,12 @@ impl ApiSnapshot {
             chime: ChimeDto::from_now(now, audio),
             status: StatusDto::from(status),
             cycles_color: Some(color),
+            raw_weather: Some(weather.clone()),
+            raw_events: events.to_vec(),
+            raw_place: Some(place.clone()),
+            raw_sky: Some(sky.clone()),
+            raw_cycles: cycles.cloned(),
+            raw_status: Some(status.clone()),
         }
     }
 }
@@ -558,8 +578,8 @@ fn handle_client(
     let first = lines.next().unwrap_or("");
     let mut parts = first.split_whitespace();
     let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/");
-    let path = path.split('?').next().unwrap_or(path);
+    let full_path = parts.next().unwrap_or("/");
+    let path = full_path.split('?').next().unwrap_or(full_path);
 
     if method == "OPTIONS" {
         return write_response(&mut stream, 204, "text/plain", b"");
@@ -571,6 +591,29 @@ fn handle_client(
             "application/json",
             br#"{"error":"method not allowed"}"#,
         );
+    }
+
+    if path == "/api/v1/plate.png" {
+        let query = full_path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let arg = |key: &str, default: u32| {
+            query
+                .split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(default)
+                .clamp(64, 3840)
+        };
+        let (w, h) = (arg("w", 1920), arg("h", 1080));
+        return match plate_png(handle, w, h) {
+            Ok(png) => write_response(&mut stream, 200, "image/png", &png),
+            Err(err) => write_response(
+                &mut stream,
+                500,
+                "application/json",
+                serde_json::json!({ "error": err }).to_string().as_bytes(),
+            ),
+        };
     }
 
     let body = match path {
@@ -588,6 +631,18 @@ fn handle_client(
         "/api/v1/time" => {
             let body = time_payload(handle, tz_hint);
             serde_json::to_vec(&body).map_err(|e| e.to_string())?
+        }
+        "/api/v1/raw" => {
+            let snap = handle.snapshot();
+            let now = time_payload(handle, tz_hint);
+            serde_json::to_vec(&serde_json::json!({
+                "api_version": API_VERSION,
+                "time": now,
+                "place": snap.place,
+                "weather": snap.raw_weather,
+                "events": snap.raw_events,
+            }))
+            .map_err(|e| e.to_string())?
         }
         "/api/v1/state" => {
             let snap = handle.snapshot();
@@ -745,6 +800,58 @@ fn chrony_sync() -> (String, SyncDto) {
     })
 }
 
+/// The static plate (everything but the hands) at `w`x`h`, as PNG, for
+/// clients that draw only the hands (the TV). Placement is
+/// `Settings::default().placement`, which the web build uses too. Cached per
+/// size and minute, because the board clock row changes once a minute.
+fn plate_png(handle: &ApiHandle, w: u32, h: u32) -> Result<Vec<u8>, String> {
+    static CACHE: Mutex<Option<((u32, u32, i64), Arc<Vec<u8>>)>> = Mutex::new(None);
+    let now = Local::now();
+    let key = (w, h, now.timestamp() / 60);
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((k, png)) = cache.as_ref() {
+            if *k == key {
+                return Ok(png.as_ref().clone());
+            }
+        }
+    }
+    let snap = handle.snapshot();
+    let place = snap.raw_place.clone().unwrap_or_default();
+    let model = crate::kiosk::KioskModel {
+        now,
+        place: place.clone(),
+        weather: snap
+            .raw_weather
+            .clone()
+            .unwrap_or_else(|| WeatherReport::unavailable(&place)),
+        events: snap.raw_events.clone(),
+        sky: snap
+            .raw_sky
+            .clone()
+            .unwrap_or_else(|| DaySky::builtin(now, &place)),
+        status: snap.raw_status.clone().unwrap_or_else(crate::status::gather),
+        sun: None,
+        barometer_hours: 3,
+        cycles: snap.raw_cycles.clone(),
+    };
+    let (center, diameter) =
+        crate::settings::Settings::default().placement(egui::vec2(w as f32, h as f32));
+    let rgba = crate::raster::SoftwareRaster::new().paint_static(w, h, center, diameter, &model)?;
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+    }
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((key, Arc::new(png.clone())));
+    }
+    Ok(png)
+}
+
 fn write_response(
     stream: &mut TcpStream,
     status: u16,
@@ -760,14 +867,15 @@ fn write_response(
     };
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\n\
-         Content-Type: {content_type}; charset=utf-8\r\n\
+         Content-Type: {content_type}{charset}\r\n\
          Content-Length: {}\r\n\
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
          Access-Control-Allow-Headers: Content-Type\r\n\
          Cache-Control: no-store\r\n\
          Connection: close\r\n\r\n",
-        body.len()
+        body.len(),
+        charset = if content_type.starts_with("image/") { "" } else { "; charset=utf-8" },
     );
     stream
         .write_all(header.as_bytes())

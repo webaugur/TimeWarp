@@ -17,7 +17,8 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use chrono::{DateTime, Datelike, Local, Timelike};
 
@@ -1032,7 +1033,7 @@ mod tests {
 
     #[test]
     fn a_cached_frame_redraws_the_hands_and_not_the_boards() {
-        use std::time::Instant;
+        use web_time::Instant;
         let ctx = egui::Context::default();
         crate::fonts::install_fonts(&ctx);
         let width = 480.0;
