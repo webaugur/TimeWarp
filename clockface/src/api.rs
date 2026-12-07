@@ -939,7 +939,9 @@ fn render_plate(
             .clone()
             .unwrap_or_else(|| DaySky::builtin(now, &place)),
         status: snap.raw_status.clone().unwrap_or_else(crate::status::gather),
-        sun: None,
+        // The same cached GOES SUVI frame the kiosk shows, so the TV plate has
+        // the photographed sun at the Pi's size, not the plain drawn fallback.
+        sun: crate::sun_image::load_cached(),
         barometer_hours: 3,
         cycles: snap.raw_cycles.clone(),
     };
