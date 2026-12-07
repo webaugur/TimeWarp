@@ -585,6 +585,7 @@ fn fill_triangle(
                 blend(
                     &mut buf[row + x as usize * 4..row + x as usize * 4 + 4],
                     src,
+                    dither_offset(x, y),
                 );
             }
             w0 += e0_dx;
@@ -615,29 +616,51 @@ fn uv_of(v: &Vertex) -> [f32; 2] {
     [v.uv.x, v.uv.y]
 }
 
-fn blend(dst: &mut [u8], src: [f32; 4]) {
+fn blend(dst: &mut [u8], src: [f32; 4], dither: f32) {
     let sa = src[3];
     if sa <= 0.0 {
         return;
     }
     if sa >= 0.999 {
-        dst[0] = to_u8(src[0]);
-        dst[1] = to_u8(src[1]);
-        dst[2] = to_u8(src[2]);
-        dst[3] = to_u8(sa);
+        dst[0] = to_u8(src[0], dither);
+        dst[1] = to_u8(src[1], dither);
+        dst[2] = to_u8(src[2], dither);
+        dst[3] = to_u8(sa, 0.0);
         return;
     }
     let inv = 1.0 - sa;
     for i in 0..3 {
         let d = dst[i] as f32 / 255.0;
-        dst[i] = to_u8(src[i] + d * inv);
+        dst[i] = to_u8(src[i] + d * inv, dither);
     }
     let da = dst[3] as f32 / 255.0;
-    dst[3] = to_u8(sa + da * inv);
+    dst[3] = to_u8(sa + da * inv, 0.0);
 }
 
-fn to_u8(value: f32) -> u8 {
-    value.clamp(0.0, 1.0).mul_add(255.0, 0.5) as u8
+/// Ordered (8x8 Bayer) dither, in units of one 8-bit level, range (-0.5, 0.5).
+///
+/// The inner dial (`roman::paint_brass`) is a shallow cream-to-amber wash:
+/// about 8 levels of green/blue spread over ~50 px, so plain rounding leaves
+/// flat bands 4-7 px wide with hard ring edges. Offsetting each pixel by a
+/// Bayer threshold before rounding turns those edges into a fine stipple that
+/// reads as a smooth blend. Alpha is not dithered.
+fn dither_offset(x: i32, y: i32) -> f32 {
+    const BAYER8: [[u8; 8]; 8] = [
+        [0, 32, 8, 40, 2, 34, 10, 42],
+        [48, 16, 56, 24, 50, 18, 58, 26],
+        [12, 44, 4, 36, 14, 46, 6, 38],
+        [60, 28, 52, 20, 62, 30, 54, 22],
+        [3, 35, 11, 43, 1, 33, 9, 41],
+        [51, 19, 59, 27, 49, 17, 57, 25],
+        [15, 47, 7, 39, 13, 45, 5, 37],
+        [63, 31, 55, 23, 61, 29, 53, 21],
+    ];
+    let v = BAYER8[(y & 7) as usize][(x & 7) as usize] as f32;
+    (v + 0.5) / 64.0 - 0.5
+}
+
+fn to_u8(value: f32, dither: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0 + 0.5 + dither).clamp(0.0, 255.0) as u8
 }
 
 #[cfg(test)]
