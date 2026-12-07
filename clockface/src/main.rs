@@ -15,10 +15,10 @@ use clap::Parser;
 use clockface::{
     cached_almanac, example_events, fetch_almanac, fetch_weather, gather_status, install_fonts,
     load_cache, load_cached_sun, load_settings, load_sun, now_unix, paint_live, render_rgba_with,
-    repaint_delay, rotation_from_env, scanout_from_logical, screenshot_time, start_audio,
-    store_cache, view_mounted_panel, write_png, Almanac, AlmanacSlot, DisplayRotation, KioskModel,
-    Place, Settings, SettingsOverride, SoundFault, StatusLine, Units, WeatherReport,
-    SUN_REFRESH_SECS,
+    repaint_delay, rotation_from_env, run_api_only, scanout_from_logical, screenshot_time,
+    spawn_api, start_audio, store_cache, view_mounted_panel, write_png, Almanac, AlmanacSlot,
+    ApiHandle, ApiSnapshot, DisplayRotation, KioskModel, Place, Settings, SettingsOverride,
+    SoundFault, StatusLine, Units, WeatherReport, SUN_REFRESH_SECS,
 };
 
 #[derive(Parser, Debug)]
@@ -99,6 +99,14 @@ struct Cli {
     /// are the native panel and the PNG is the picture on the turned panel.
     #[arg(long, value_parser = parse_rotation_arg)]
     rotation: Option<i32>,
+
+    /// Bind the read-only JSON API (e.g. 0.0.0.0:8080). Off when omitted.
+    #[arg(long, value_name = "ADDR")]
+    api_bind: Option<String>,
+
+    /// Serve the JSON API only (no window). Requires --api-bind.
+    #[arg(long)]
+    api_only: bool,
 }
 
 fn parse_rotation_arg(text: &str) -> Result<i32, String> {
@@ -153,6 +161,18 @@ fn run() -> Result<(), String> {
         },
     )?;
 
+    let api_bind = match cli.api_bind.as_deref() {
+        Some(addr) => Some(addr.parse::<std::net::SocketAddr>().map_err(|e| {
+            format!("--api-bind {addr:?}: {e}")
+        })?),
+        None => None,
+    };
+    if cli.api_only {
+        let bind = api_bind.ok_or("--api-only requires --api-bind")?;
+        return run_api_only(settings, bind);
+    }
+
+
     if let Some(path) = cli.screenshot.as_deref() {
         let native_w = cli.width.unwrap_or(1920);
         let native_h = cli.height.unwrap_or(1080);
@@ -195,7 +215,7 @@ fn run() -> Result<(), String> {
 
     #[cfg(all(feature = "kms", target_os = "linux"))]
     {
-        return run_kms(settings, pin_rotation);
+        return run_kms(settings, pin_rotation, api_bind);
     }
     #[cfg(all(feature = "desktop", not(all(feature = "kms", target_os = "linux"))))]
     {
@@ -206,6 +226,7 @@ fn run() -> Result<(), String> {
             settings,
             cli.width.unwrap_or(1200),
             cli.height.unwrap_or(800),
+            api_bind,
         );
     }
     #[cfg(not(any(feature = "desktop", all(feature = "kms", target_os = "linux"))))]
@@ -217,6 +238,7 @@ fn run() -> Result<(), String> {
 
 struct ClockApp {
     settings: Settings,
+    api: Option<ApiHandle>,
     weather: Arc<Mutex<WeatherReport>>,
     sun: Arc<Mutex<Option<std::sync::Arc<clockface::SunImage>>>>,
     sun_at: Instant,
@@ -231,7 +253,7 @@ struct ClockApp {
 }
 
 impl ClockApp {
-    fn new(settings: Settings) -> Self {
+    fn new(settings: Settings, api_bind: Option<std::net::SocketAddr>) -> Self {
         let weather = load_cache(&settings.place)
             .unwrap_or_else(|| WeatherReport::unavailable(&settings.place));
         let sound_fault = start_audio(&settings.audio, &settings.leds);
@@ -239,8 +261,42 @@ impl ClockApp {
         let initial = cached_almanac(&settings.place, today.date_naive()).unwrap_or_else(|| {
             Almanac::builtin(today, &settings.place, settings.events.as_deref())
         });
+        let status = gather_status();
+        let events = if initial.from_timewarp {
+            initial.events.clone()
+        } else {
+            settings.events.clone().unwrap_or_else(example_events)
+        };
+        let sky = if initial.from_timewarp {
+            initial.sky.clone()
+        } else {
+            clockface::DaySky::builtin(today, &settings.place)
+        };
+        let snap = ApiSnapshot::from_parts(
+            today,
+            &settings.place,
+            &weather,
+            &sky,
+            &events,
+            initial.cycles.as_ref(),
+            &status,
+            &settings.audio,
+        );
+        let api = match api_bind {
+            Some(bind) => {
+                let handle = ApiHandle::new(snap);
+                if let Err(err) = spawn_api(bind, handle.clone(), settings.place.tz.clone()) {
+                    eprintln!("clockface: api not started: {err}");
+                    None
+                } else {
+                    Some(handle)
+                }
+            }
+            None => None,
+        };
         Self {
             settings,
+            api,
             sound_fault,
             weather: Arc::new(Mutex::new(weather)),
             sun: Arc::new(Mutex::new(load_cached_sun())),
@@ -251,7 +307,7 @@ impl ClockApp {
                 almanac: initial,
                 attempted: None,
             })),
-            status: Arc::new(Mutex::new(gather_status())),
+            status: Arc::new(Mutex::new(status)),
             status_at: Instant::now(),
             fetching_status: Arc::new(AtomicBool::new(false)),
             fetching: Arc::new(AtomicBool::new(false)),
@@ -322,6 +378,18 @@ fn show_clock(ui: &mut egui::Ui, app: &mut ClockApp) {
             None
         },
     };
+        if let Some(api) = &app.api {
+        api.publish(ApiSnapshot::from_parts(
+            now,
+            &app.settings.place,
+            &model.weather,
+            &model.sky,
+            &model.events,
+            model.cycles.as_ref(),
+            &model.status,
+            &app.settings.audio,
+        ));
+    }
     paint_live(ui.painter(), screen, center, diameter, &model);
 }
 
@@ -403,7 +471,7 @@ fn refresh_weather_if_stale(app: &ClockApp) {
 }
 
 #[cfg(all(feature = "desktop", not(all(feature = "kms", target_os = "linux"))))]
-fn run_desktop(settings: Settings, width: u32, height: u32) -> Result<(), String> {
+fn run_desktop(settings: Settings, width: u32, height: u32, api_bind: Option<std::net::SocketAddr>) -> Result<(), String> {
     if settings.rotation != DisplayRotation::Deg0 {
         eprintln!(
             "clockface: display rotation {} applies to the kms build; this window stays unrotated",
@@ -426,7 +494,7 @@ fn run_desktop(settings: Settings, width: u32, height: u32) -> Result<(), String
         native,
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
-            Ok(Box::new(ClockApp::new(settings)))
+            Ok(Box::new(ClockApp::new(settings, api_bind)))
         }),
     )
     .map_err(|err| err.to_string())
@@ -444,7 +512,7 @@ impl eframe::App for ClockApp {
 }
 
 #[cfg(all(feature = "kms", target_os = "linux"))]
-fn run_kms(settings: Settings, pin_rotation: bool) -> Result<(), String> {
+fn run_kms(settings: Settings, pin_rotation: bool, api_bind: Option<std::net::SocketAddr>) -> Result<(), String> {
     if settings.windowed {
         eprintln!("clockface: --windowed is ignored; the kms build is always fullscreen");
     }
@@ -467,7 +535,7 @@ fn run_kms(settings: Settings, pin_rotation: bool) -> Result<(), String> {
     };
     eboard::run(options, move |cc| {
         install_fonts(&cc.egui_ctx);
-        Ok(Box::new(ClockApp::new(settings)) as Box<dyn eboard::App>)
+        Ok(Box::new(ClockApp::new(settings, api_bind)) as Box<dyn eboard::App>)
     })
     .map_err(|err| err.to_string())
 }

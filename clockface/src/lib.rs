@@ -4,6 +4,7 @@
 //! Drawing follows the geometry spec in the crate README; it is not derived
 //! from the timeanddate.com script the MagicMirror kiosk used to embed.
 
+mod api;
 mod brass;
 mod chime;
 mod cycles;
@@ -31,6 +32,7 @@ mod swatch;
 mod timewarp;
 mod weather;
 
+pub use api::{spawn as spawn_api, run_api_only, ApiHandle, ApiSnapshot};
 pub use chime::{start as start_audio, SoundFault};
 pub use display::{scanout_from_logical, view_mounted_panel, DisplayRotation};
 pub use events::{examples as example_events, CalendarEvent};
