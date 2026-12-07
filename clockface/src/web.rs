@@ -265,8 +265,8 @@ pub async fn start_clockface(
             Box::new(move |cc| {
                 #[cfg(not(feature = "web-thin"))]
                 crate::fonts::install_fonts(&cc.egui_ctx);
-                #[cfg(feature = "web-thin")]
-                let _ = cc;
+                // egui's built-in Ctrl+Q must not reach the TV build.
+                cc.egui_ctx.options_mut(|o| o.quit_shortcuts.clear());
                 refresh(Rc::clone(&feed), api.clone());
                 Ok(Box::new(WebClock {
                     settings: Settings::default(),
