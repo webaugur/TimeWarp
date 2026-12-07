@@ -3,10 +3,21 @@
 <style>html,body{margin:0;padding:0;height:100%;width:100%;overflow:hidden;background:#000}
 #c,#plate{position:absolute;left:0;top:0;display:block;width:100%;height:100%}</style></head>
 <body><img id="plate" alt=""><canvas id="c"></canvas>
-<script>var BOOT=performance.now();var q={};location.search.replace(/[?&]([^=]+)=([^&]*)/g,function(_,k,v){q[k]=decodeURIComponent(v)});if(q.nowasm){try{window.WebAssembly=undefined}catch(e){}}
+<script>var BOOT=performance.now();
+/* Frame cap. The TV's wasm2js build renders at ~4 fps and the Tizen web engine dies about 110-120 s after launch at that rate
+   (frame-count related; 1 fps survives). The hands only need one redraw a second, so run eframe's animation frames once per
+   second boundary. Override with ?fps=N or RAF_MS. */
+(function(){var r=window.requestAnimationFrame,c=window.cancelAnimationFrame,fps=+((location.search.match(/[?&]fps=(\d+)/)||[])[1])||1;window.requestAnimationFrame=function(cb){var iv=1000/fps;return setTimeout(function(){r.call(window,cb)},iv-Date.now()%iv)};window.cancelAnimationFrame=function(i){clearTimeout(i)}})();var q={};location.search.replace(/[?&]([^=]+)=([^&]*)/g,function(_,k,v){q[k]=decodeURIComponent(v)});if(q.nowasm){try{window.WebAssembly=undefined}catch(e){}}
 var API=q.api||"__CF_API__", LOG=q.log||"__CF_LOG__";if(LOG.indexOf("__CF")===0)LOG="";if(API.indexOf("__CF")===0)API="http://clock.local:8080";
 var RELOAD="__CF_RELOAD__"!=="false";
 function LOGF(p){if(LOG)try{fetch(LOG+p)}catch(e){}}
+function KEEPAWAKE(){
+/* The TV's screensaver ("Auto Protection Time") and idle handling close or hide a web app that gets no remote input for ~2 min.
+   Turn the screensaver off, and ask for a normal (never dimmed or off) screen state; re-assert every 30 s. */
+function go(){
+try{if(window.webapis&&webapis.appcommon)webapis.appcommon.setScreenSaver(webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF,function(){if(!go.ok){go.ok=1;LOGF("?event=screensaver_off")}},function(e){LOGF("?event=screensaver_err&msg="+encodeURIComponent(JSON.stringify(e)))});else if(!go.w){go.w=1;LOGF("?event=no_webapis")}}catch(e){LOGF("?event=screensaver_ex&msg="+encodeURIComponent(String(e)))}
+try{if(window.tizen&&tizen.power){tizen.power.request("SCREEN","SCREEN_NORMAL");if(!go.p){go.p=1;LOGF("?event=power_request")}}}catch(e){if(!go.pe){go.pe=1;LOGF("?event=power_ex&msg="+encodeURIComponent(String(e)))}}}
+go();setInterval(go,30000)}
 ["error","warn"].forEach(function(k){var o=console[k];console[k]=function(){try{LOGF("?event=console_"+k+"&msg="+encodeURIComponent(Array.prototype.join.call(arguments," ").slice(0,600)))}catch(e){}return o.apply(console,arguments)}});
 window.onerror=function(m,s,l){try{LOGF("?event=error&msg="+encodeURIComponent(m+" @"+l))}catch(e){}};(function(){var img=document.getElementById("plate"),first=true;
 setInterval(function(){var m=performance.memory||{};LOGF("?event=mem&used="+m.usedJSHeapSize+"&total="+m.totalJSHeapSize+"&wasm_bytes="+(window.CF_WASM_BYTES?CF_WASM_BYTES():0)+"&up="+Math.round(performance.now()/1000)+"&vis="+document.visibilityState)},10000);
@@ -25,6 +36,8 @@ window.CF_DO=function(){LOGF("?event=gl&"+CF_GL());try{var c=document.getElement
 LOGF("?event=snap&cw="+c.width+"&ch="+c.height+"&iw="+innerWidth+"&ih="+innerHeight);if(LOG)fetch(LOG.replace(/\/[^\/]*$/,"/snap"),{method:"POST",body:o.toDataURL("image/jpeg",0.8)})}catch(e){LOGF("?event=snap_error&msg="+encodeURIComponent(String(e)))}};
 window.CF_SNAP=function(){window.CF_PENDING=true};setTimeout(CF_SNAP,q.snapms?+q.snapms:60000);setTimeout(CF_SNAP,150000)}
 document.addEventListener("keydown",function(e){if(e.keyCode===10009){try{tizen.application.getCurrentApplication().exit()}catch(x){}}});</script>
+<script src="$WEBAPIS/webapis/webapis.js"></script>
+<script>KEEPAWAKE()</script>
 <script src="polyfill.js"></script>
 <script src="clockface.tv.js"></script>
 <script>LOGF("?event=script_loaded&ms="+Math.round(performance.now()-BOOT)+"&wasm="+(typeof WebAssembly));
