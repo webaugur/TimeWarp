@@ -320,7 +320,40 @@ impl ClockApp {
     }
 }
 
+/// Turn off egui's built-in quit shortcut (Ctrl+Q, Cmd+Q on Mac).
+///
+/// clockface decides itself whether a quit key is allowed; see [`dev_quit_pressed`].
+fn disable_builtin_quit(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.quit_shortcuts.clear());
+}
+
+/// Deliberate quit for development: Ctrl+Q (Cmd+Q on Mac), and only in the
+/// desktop window build.
+///
+/// Plain Q never quits. On the Pi kiosk (KMS) and in the web/TV build a quit
+/// key would end the display loop, and on KMS the backend then restores the
+/// CRTC state from before clockface started, which can leave the panel black.
+/// Stray keys from the TV, a remote or HDMI-CEC must not be able to do that.
+fn dev_quit_pressed(input: &egui::InputState) -> bool {
+    if !DEV_QUIT_ALLOWED {
+        return false;
+    }
+    let m = input.modifiers;
+    input.key_pressed(egui::Key::Q) && (m.ctrl || m.command || m.mac_cmd) && !m.alt
+}
+
+/// Only the desktop window build (not the Pi KMS kiosk, not the web/TV build).
+const DEV_QUIT_ALLOWED: bool = cfg!(all(
+    feature = "desktop",
+    not(all(feature = "kms", target_os = "linux")),
+    not(target_arch = "wasm32")
+));
+
 fn show_clock(ui: &mut egui::Ui, app: &mut ClockApp) {
+    if ui.input(dev_quit_pressed) {
+        eprintln!("clockface: Ctrl+Q, quitting");
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
     let now = Local::now();
     ui.ctx().request_repaint_after(repaint_delay(now));
     if app.status_at.elapsed() >= Duration::from_secs(30)
@@ -497,6 +530,7 @@ fn run_desktop(settings: Settings, width: u32, height: u32, api_bind: Option<std
         native,
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
+            disable_builtin_quit(&cc.egui_ctx);
             Ok(Box::new(ClockApp::new(settings, api_bind)))
         }),
     )
@@ -538,6 +572,7 @@ fn run_kms(settings: Settings, pin_rotation: bool, api_bind: Option<std::net::So
     };
     eboard::run(options, move |cc| {
         install_fonts(&cc.egui_ctx);
+        disable_builtin_quit(&cc.egui_ctx);
         Ok(Box::new(ClockApp::new(settings, api_bind)) as Box<dyn eboard::App>)
     })
     .map_err(|err| err.to_string())
@@ -551,5 +586,47 @@ impl eboard::App for ClockApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _board: &mut eboard::Board) {
         show_clock(ui, self);
+    }
+}
+
+#[cfg(test)]
+mod quit_tests {
+    use super::dev_quit_pressed;
+
+    fn input_with(modifiers: egui::Modifiers) -> egui::InputState {
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::ModifiersChanged(modifiers));
+        input.events.push(egui::Event::Key {
+            key: egui::Key::Q,
+            physical_key: Some(egui::Key::Q),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(input, |_| {});
+        output.textures_delta.clear();
+        ctx.input(|i| i.clone())
+    }
+
+    #[test]
+    fn plain_q_never_quits() {
+        assert!(!dev_quit_pressed(&input_with(egui::Modifiers::NONE)));
+    }
+
+    #[test]
+    fn ctrl_q_quits_only_in_desktop_build() {
+        assert_eq!(
+            dev_quit_pressed(&input_with(egui::Modifiers::CTRL)),
+            super::DEV_QUIT_ALLOWED
+        );
+    }
+
+    #[test]
+    fn no_key_does_not_quit() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        assert!(!dev_quit_pressed(&ctx.input(|i| i.clone())));
     }
 }
