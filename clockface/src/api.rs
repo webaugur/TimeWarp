@@ -19,7 +19,7 @@ use crate::sky::{self, DaySky};
 use crate::status::StatusLine;
 use crate::weather::{self, WeatherReport};
 
-const API_VERSION: &str = "1";
+pub(crate) const API_VERSION: &str = "1";
 
 /// Shared live snapshot the HTTP thread serves.
 #[derive(Clone)]
@@ -605,7 +605,12 @@ fn handle_client(
                 .clamp(64, 3840)
         };
         let (w, h) = (arg("w", 1920), arg("h", 1080));
-        return match plate_png(handle, w, h) {
+        // `window=1`: the landscape video window is transparent (the TV draws
+        // the backdrop and the video under the plate).
+        let window = query
+            .split('&')
+            .any(|kv| kv == "window=1" || kv == "window=true");
+        return match plate_png(handle, w, h, window) {
             Ok(png) => write_response(&mut stream, 200, "image/png", &png),
             Err(err) => write_response(
                 &mut stream,
@@ -616,7 +621,51 @@ fn handle_client(
         };
     }
 
+    if path == "/api/v1/backdrop.png" {
+        let query = full_path.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let arg = |key: &str, default: u32| {
+            query
+                .split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .find(|(k, _)| *k == key)
+                .and_then(|(_, v)| v.parse::<u32>().ok())
+                .unwrap_or(default)
+                .clamp(64, 3840)
+        };
+        return match backdrop_png(arg("w", 1920), arg("h", 1080)) {
+            Ok(png) => write_response(&mut stream, 200, "image/png", &png),
+            Err(err) => write_response(
+                &mut stream,
+                404,
+                "application/json",
+                serde_json::json!({ "error": err }).to_string().as_bytes(),
+            ),
+        };
+    }
+    if path == "/api/v1/video.mp4" {
+        return match crate::video::local_file() {
+            Some(file) => {
+                let range = lines
+                    .clone()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim().eq_ignore_ascii_case("range").then(|| v.trim().to_owned())
+                    });
+                crate::video::serve(&mut stream, &file, range.as_deref(), method == "HEAD")
+            }
+            None => write_response(
+                &mut stream,
+                404,
+                "application/json",
+                br#"{"error":"no local video (CLOCKFACE_VIDEO)"}"#,
+            ),
+        };
+    }
+
     let body = match path {
+        "/api/v1/video" => {
+            serde_json::to_vec(&crate::video::config_json()).map_err(|e| e.to_string())?
+        }
         "/api/v1/health" | "/api/v1/version" => {
             let body = HealthResponse {
                 api_version: API_VERSION,
@@ -810,10 +859,10 @@ fn chrony_sync() -> (String, SyncDto) {
 /// at :40 of every minute (so it is current when the minute turns) for as long
 /// as clients keep asking (5 minutes), then goes idle. Only the first request
 /// waits.
-fn plate_png(handle: &ApiHandle, w: u32, h: u32) -> Result<Vec<u8>, String> {
+fn plate_png(handle: &ApiHandle, w: u32, h: u32, window: bool) -> Result<Vec<u8>, String> {
     use std::sync::Condvar;
     struct State {
-        size: (u32, u32),
+        size: (u32, u32, bool),
         png: Option<Arc<Vec<u8>>>,
         wanted_at: Instant,
         running: bool,
@@ -824,13 +873,13 @@ fn plate_png(handle: &ApiHandle, w: u32, h: u32) -> Result<Vec<u8>, String> {
 
     let mut guard = STATE.lock().map_err(|_| "plate lock")?;
     let st = guard.get_or_insert(State {
-        size: (0, 0),
+        size: (0, 0, false),
         png: None,
         wanted_at: Instant::now(),
         running: false,
     });
-    if st.size != (w, h) {
-        st.size = (w, h);
+    if st.size != (w, h, window) {
+        st.size = (w, h, window);
         st.png = None;
         WAKE.notify_all();
     }
@@ -890,9 +939,10 @@ fn plate_png(handle: &ApiHandle, w: u32, h: u32) -> Result<Vec<u8>, String> {
                         }
                         READY.notify_all();
                         eprintln!(
-                            "clockface api: plate {}x{} in {:.1}s",
+                            "clockface api: plate {}x{}{} in {:.1}s",
                             size.0,
                             size.1,
+                            if size.2 { " windowed" } else { "" },
                             started.elapsed().as_secs_f32()
                         );
                     }
@@ -921,7 +971,7 @@ fn plate_png(handle: &ApiHandle, w: u32, h: u32) -> Result<Vec<u8>, String> {
 fn render_plate(
     handle: &ApiHandle,
     raster: &mut crate::raster::SoftwareRaster,
-    (w, h): (u32, u32),
+    (w, h, window): (u32, u32, bool),
     now: DateTime<Local>,
 ) -> Result<Vec<u8>, String> {
     let snap = handle.snapshot();
@@ -947,7 +997,11 @@ fn render_plate(
     };
     let (center, diameter) =
         crate::settings::Settings::default().placement(egui::vec2(w as f32, h as f32));
-    let rgba = raster.paint_static(w, h, center, diameter, &model)?;
+    let rgba = if window {
+        raster.paint_static_windowed(w, h, center, diameter, &model)?.0
+    } else {
+        raster.paint_static(w, h, center, diameter, &model)?
+    };
     let mut png = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut png, w, h);
@@ -958,6 +1012,40 @@ fn render_plate(
         writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
     }
     Ok(png)
+}
+
+/// The backdrop image alone, cover-scaled and dimmed exactly as the plate
+/// paints it, for the layer under the video. Cached per size and file time.
+fn backdrop_png(w: u32, h: u32) -> Result<Vec<u8>, String> {
+    type Key = (u32, u32, Option<SystemTime>);
+    static CACHE: Mutex<Option<(Key, Arc<Vec<u8>>)>> = Mutex::new(None);
+    let path = crate::frame::background_path().ok_or("backdrop is off")?;
+    let modified = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let key = (w, h, Some(modified));
+    let mut guard = CACHE.lock().map_err(|_| "backdrop lock")?;
+    if let Some((k, png)) = guard.as_ref() {
+        if *k == key {
+            return Ok(png.as_ref().clone());
+        }
+    }
+    let mut raster = crate::raster::SoftwareRaster::new();
+    let rgba = raster.paint_with(w, h, |painter, screen| {
+        crate::frame::paint_backdrop_image(painter, screen);
+    })?;
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+    }
+    let png = Arc::new(png);
+    *guard = Some((key, Arc::clone(&png)));
+    Ok(png.as_ref().clone())
 }
 
 fn write_response(

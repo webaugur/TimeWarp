@@ -85,7 +85,21 @@ pub(crate) fn paint_static(
     diameter: f32,
     model: &KioskModel,
 ) {
-    paint_masked(painter, screen, center, diameter, model, true, None);
+    paint_masked(painter, screen, center, diameter, model, true, None, false);
+}
+
+/// Static plate with the video window left transparent (alpha 0 where
+/// nothing is drawn): no black fill and no backdrop between the side boards.
+/// The dial, gauges and status bar inside the window stay opaque. Same as
+/// [`paint_static`] when the layout has no window (portrait).
+pub(crate) fn paint_static_windowed(
+    painter: &Painter,
+    screen: Rect,
+    center: Pos2,
+    diameter: f32,
+    model: &KioskModel,
+) {
+    paint_masked(painter, screen, center, diameter, model, true, None, true);
 }
 
 /// Boards and the status bar, not the face.
@@ -140,7 +154,7 @@ fn paint_inner(
     model: &KioskModel,
     omit_hands: bool,
 ) {
-    paint_masked(painter, screen, center, diameter, model, omit_hands, None);
+    paint_masked(painter, screen, center, diameter, model, omit_hands, None, false);
 }
 
 fn paint_masked(
@@ -151,14 +165,30 @@ fn paint_masked(
     model: &KioskModel,
     omit_hands: bool,
     only: Option<Layer>,
+    see_through: bool,
 ) {
     let show = |layer: Layer| only.map(|only| only == layer).unwrap_or(true);
     let layout = KioskLayout::new(screen, center, diameter);
     if only.is_none() {
-        painter.rect_filled(screen, 0.0, Color32::BLACK);
-        // Wide screens only (the TV): backdrop and brass window frame in the
-        // side margins. Nothing is drawn in the column.
-        crate::frame::paint_backdrop(painter, screen, &layout);
+        match layout.window.filter(|_| see_through) {
+            None => {
+                painter.rect_filled(screen, 0.0, Color32::BLACK);
+                // Wide screens only (the TV): backdrop and brass window frame in the
+                // side margins. Nothing is drawn in the column.
+                crate::frame::paint_backdrop(painter, screen, &layout);
+            }
+            Some(window) => {
+                // Video window: the backdrop and frame only on either side of it.
+                for side in [
+                    Rect::from_min_max(screen.min, Pos2::new(window.left(), screen.bottom())),
+                    Rect::from_min_max(Pos2::new(window.right(), screen.top()), screen.max),
+                ] {
+                    let clipped = painter.with_clip_rect(side);
+                    clipped.rect_filled(side, 0.0, Color32::BLACK);
+                    crate::frame::paint_backdrop(&clipped, screen, &layout);
+                }
+            }
+        }
     }
     let radius = layout.radius;
     let aperture = APERTURE_R * radius;
@@ -381,7 +411,7 @@ fn paint_shadowed(
 }
 
 fn paint_boxes(painter: &Painter, layout: &KioskLayout, model: &KioskModel) {
-    let pitch = matrix::frame_pitch(layout.radius);
+    let pitch = layout.pitch;
     for (index, panel) in layout.boxes.iter().enumerate() {
         matrix::paint_board(painter, *panel, pitch, layout.radius);
         let origin = Pos2::new(panel.left() + pitch, panel.top() + pitch);
@@ -395,7 +425,7 @@ fn paint_boxes(painter: &Painter, layout: &KioskLayout, model: &KioskModel) {
 /// One board layer. The clock heading is its own layer so a minute or a beat
 /// does not redraw the events under it.
 fn paint_board_layer(painter: &Painter, layout: &KioskLayout, model: &KioskModel, layer: Layer) {
-    let pitch = matrix::frame_pitch(layout.radius);
+    let pitch = layout.pitch;
     match layer {
         Layer::BoardLeft => {
             let panel = layout.boxes[0];
@@ -681,7 +711,7 @@ pub(crate) fn layer_px(
         }
         Layer::BoardLeft => layout.boxes[0].expand(shadow),
         Layer::ClockRow => {
-            let pitch = matrix::frame_pitch(radius);
+            let pitch = layout.pitch;
             let panel = layout.boxes[0];
             // The heading plus the halo on the top and both sides. The bottom
             // of this strip is still inside the board.
@@ -1190,7 +1220,7 @@ mod tests {
         let (center, diameter) = Settings::default().placement(viewport);
         let screen = Rect::from_min_size(Pos2::ZERO, viewport);
         let layout = KioskLayout::new(screen, center, diameter);
-        let pitch = matrix::frame_pitch(layout.radius);
+        let pitch = layout.pitch;
         let panel = layout.boxes[0];
         let room = panel.width() - pitch - pitch * 0.4;
         let width = matrix::text_width(line, pitch, |_| pitch * 8.0);
@@ -1203,7 +1233,7 @@ mod tests {
             let (center, diameter) = Settings::default().placement(viewport);
             let screen = Rect::from_min_size(Pos2::ZERO, viewport);
             let layout = KioskLayout::new(screen, center, diameter);
-            let pitch = matrix::frame_pitch(layout.radius);
+            let pitch = layout.pitch;
             let line = pitch * 9.0;
             let left = layout.boxes[0];
             // Heading ends one character cell below the rule. Then four events, one wrap.

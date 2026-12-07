@@ -128,6 +128,8 @@ pub(crate) struct SoftwareRaster {
     ctx: Context,
     textures: TextureSet,
     buf: Vec<u8>,
+    /// Pixels left transparent (alpha 0) before painting, for the video window.
+    clear_window: Option<crate::plate::PxRect>,
 }
 
 impl SoftwareRaster {
@@ -139,6 +141,7 @@ impl SoftwareRaster {
             ctx,
             textures: TextureSet::default(),
             buf: Vec::new(),
+            clear_window: None,
         }
     }
 
@@ -156,6 +159,63 @@ impl SoftwareRaster {
             kiosk::paint_static(painter, screen, center, diameter, model);
         })?;
         Ok(self.buf.clone())
+    }
+
+    /// Any drawing, opaque black underneath, as RGBA.
+    pub(crate) fn paint_with(
+        &mut self,
+        width: u32,
+        height: u32,
+        draw: impl FnOnce(&egui::Painter, Rect),
+    ) -> Result<Vec<u8>, String> {
+        self.paint(width, height, draw)?;
+        Ok(self.buf.clone())
+    }
+
+    /// The static plate with the landscape video window transparent, as
+    /// straight (not premultiplied) RGBA, ready for PNG. Outside the window,
+    /// and everywhere on a layout without one, the pixels match
+    /// [`Self::paint_static`]. Inside it, the dial, gauges and status bar keep
+    /// their antialiased edges as partial alpha over the video.
+    pub(crate) fn paint_static_windowed(
+        &mut self,
+        width: u32,
+        height: u32,
+        center: Pos2,
+        diameter: f32,
+        model: &KioskModel,
+    ) -> Result<(Vec<u8>, Option<crate::plate::PxRect>), String> {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width as f32, height as f32));
+        let window = crate::layout::KioskLayout::new(screen, center, diameter)
+            .window
+            .map(|w| crate::plate::PxRect::from_egui(w, width, height))
+            .filter(|w| !w.is_empty());
+        self.clear_window = window;
+        let result = self.paint(width, height, |painter, screen| {
+            kiosk::paint_static_windowed(painter, screen, center, diameter, model);
+        });
+        self.clear_window = None;
+        result?;
+        let mut out = self.buf.clone();
+        if let Some(w) = window {
+            for y in w.y..w.bottom() {
+                let row = (y * width) as usize * 4;
+                for x in w.x..w.x + w.w {
+                    let i = row + x as usize * 4;
+                    let a = out[i + 3] as u32;
+                    if a == 0 {
+                        out[i] = 0;
+                        out[i + 1] = 0;
+                        out[i + 2] = 0;
+                    } else if a < 255 {
+                        for c in 0..3 {
+                            out[i + c] = ((out[i + c] as u32 * 255 + a / 2) / a).min(255) as u8;
+                        }
+                    }
+                }
+            }
+        }
+        Ok((out, window))
     }
 
     /// Boards and the status bar only. Each returned patch is the panel
@@ -267,6 +327,13 @@ impl SoftwareRaster {
             pixel[1] = 0;
             pixel[2] = 0;
             pixel[3] = 255;
+        }
+        if let Some(w) = self.clear_window {
+            for y in w.y..w.bottom().min(height) {
+                let start = ((y * width + w.x) * 4) as usize;
+                let end = start + (w.w.min(width.saturating_sub(w.x)) * 4) as usize;
+                self.buf[start..end].fill(0);
+            }
         }
         for clipped in primitives {
             paint_primitive(&mut self.buf, width, height, &clipped, &self.textures);
@@ -978,5 +1045,61 @@ mod tests {
             }
         }
         n
+    }
+
+    /// TV landscape (1920x1080): boards in the side margins, the dial where the
+    /// column layout puts it, and with `window` a transparent middle.
+    /// `CLOCKFACE_DUMP_DIR=/tmp/x` writes plate.png and plate-window.png.
+    #[test]
+    fn tv_landscape_boards_and_video_window() {
+        let (width, height) = (1920u32, 1080u32);
+        let viewport = Vec2::new(width as f32, height as f32);
+        let settings = Settings::default();
+        let (center, diameter) = settings.placement(viewport);
+        let screen = Rect::from_min_size(Pos2::ZERO, viewport);
+        let column = crate::layout::KioskLayout::column(screen, center, diameter);
+        let layout = crate::layout::KioskLayout::new(screen, center, diameter);
+        if !crate::layout::landscape_allowed() {
+            return;
+        }
+        assert!(layout.landscape);
+        assert_eq!(layout.center, column.center);
+        assert_eq!(layout.radius, column.radius);
+        assert_eq!(layout.status, column.status);
+        let [left, right] = layout.boxes;
+        assert!(left.right() < column.boxes[0].left() && right.left() > column.boxes[1].right());
+        assert!(left.height() > 0.75 * height as f32, "nearly full height: {left:?}");
+        assert!((layout.pitch / column.pitch - 1.5).abs() < 1e-4);
+        eprintln!(
+            "landscape center {:?} radius {:.1} left {:?} right {:?} status {:?} window {:?} pitch {:.3} (column {:.3})",
+            layout.center, layout.radius, left, right, layout.status, layout.window, layout.pitch, column.pitch
+        );
+        let model = KioskModel::for_screenshot(screenshot_time(), &settings.place);
+        let mut raster = SoftwareRaster::new();
+        let opaque = raster.paint_static(width, height, center, diameter, &model).unwrap();
+        let (windowed, window) = raster
+            .paint_static_windowed(width, height, center, diameter, &model)
+            .unwrap();
+        let window = window.expect("landscape has a window");
+        let alpha = |buf: &[u8], x: u32, y: u32| buf[((y * width + x) * 4 + 3) as usize];
+        // Below the dial in the middle: see-through. The dial center and both boards: opaque.
+        let below = (center.x as u32, (center.y + 1.4 * layout.radius) as u32);
+        assert!(below.1 < layout.status.top() as u32);
+        assert_eq!(alpha(&windowed, below.0, below.1), 0);
+        assert_eq!(alpha(&opaque, below.0, below.1), 255);
+        assert_eq!(alpha(&windowed, center.x as u32, (center.y - 0.8 * layout.radius) as u32), 255);
+        assert_eq!(alpha(&windowed, left.center().x as u32, left.center().y as u32), 255);
+        assert_eq!(alpha(&windowed, right.center().x as u32, right.center().y as u32), 255);
+        assert_eq!(alpha(&windowed, layout.status.center().x as u32, layout.status.center().y as u32), 255);
+        // Outside the window the two plates are the same pixels.
+        for (x, y) in [(10u32, 10u32), (300, 540), (1900, 1070), (window.x - 2, 600)] {
+            let i = ((y * width + x) * 4) as usize;
+            assert_eq!(opaque[i..i + 4], windowed[i..i + 4], "({x},{y})");
+        }
+        if let Ok(dir) = std::env::var("CLOCKFACE_DUMP_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            write_png(&dir.join("plate.png"), width, height, &opaque).unwrap();
+            write_png(&dir.join("plate-window.png"), width, height, &windowed).unwrap();
+        }
     }
 }

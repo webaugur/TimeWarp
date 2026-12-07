@@ -19,16 +19,106 @@ pub const TOP_MARGIN: f32 = 16.0;
 pub const BOTTOM_MARGIN: f32 = 12.0;
 pub const SIDE_MARGIN: f32 = 28.0;
 
+/// Landscape boards: text and lamp pitch relative to the column (portrait) boards.
+pub const LANDSCAPE_TEXT_SCALE: f32 = 1.5;
+/// Landscape boards: inset from the screen edge, clear of the brass frame's
+/// side strip and vine (about 70 px) and of the corner fleur-de-lis (about
+/// 95 px on the diagonal), in pixels at 1080 p.
+pub const LANDSCAPE_SIDE_INSET: f32 = 84.0;
+pub const LANDSCAPE_TOP_INSET: f32 = 108.0;
+/// Each side band must be at least this wide (pixels at 1080 p) for landscape boards.
+const LANDSCAPE_MIN_SIDE: f32 = 360.0;
+/// Each landscape board must be at least this many glyph cells wide.
+const LANDSCAPE_MIN_CELLS: f32 = 22.0;
+
 #[derive(Clone, Copy, Debug)]
 pub struct KioskLayout {
     pub center: Pos2,
     pub radius: f32,
     pub boxes: [Rect; 2],
     pub status: Rect,
+    /// Lamp pitch of the two info boards (not the status bar).
+    pub pitch: f32,
+    /// Boards are in the side margins (wide screens such as the TV).
+    pub landscape: bool,
+    /// The see-through video window: the middle of the screen between the two
+    /// side boards, top to bottom. `None` in the column (portrait) layout.
+    pub window: Option<Rect>,
+}
+
+/// Landscape boards unless `CLOCKFACE_LANDSCAPE` says no (`0`, `off`, `false`, `no`).
+pub fn landscape_allowed() -> bool {
+    !matches!(
+        std::env::var("CLOCKFACE_LANDSCAPE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "0" | "off" | "false" | "no"
+    )
 }
 
 impl KioskLayout {
+    /// The layout for this screen: landscape (boards in the side margins) when
+    /// there is room beside the dial, otherwise the portrait column.
     pub fn new(screen: Rect, center: Pos2, diameter: f32) -> Self {
+        let column = Self::column(screen, center, diameter);
+        if landscape_allowed() {
+            if let Some(wide) = column.to_landscape(screen) {
+                return wide;
+            }
+        }
+        column
+    }
+
+    /// Landscape version of a column layout: the dial and the status bar stay
+    /// where they are, the boards move out to the side margins and get
+    /// [`LANDSCAPE_TEXT_SCALE`] times the lamp pitch. `None` when the screen
+    /// is not wide enough.
+    pub fn to_landscape(&self, screen: Rect) -> Option<Self> {
+        if screen.width() <= screen.height() {
+            return None;
+        }
+        let unit = (screen.height() / 1080.0).clamp(0.35, 4.0);
+        let keep_out = crate::frame::KEEP_OUT * unit;
+        let half = crate::gauges::TROUGH_OUT * self.radius;
+        let col_left = self.status.left().min(self.center.x - half);
+        let col_right = self.status.right().max(self.center.x + half);
+        let inner_left = col_left - keep_out;
+        let inner_right = col_right + keep_out;
+        let min_side = LANDSCAPE_MIN_SIDE * unit;
+        if inner_left - screen.left() < min_side || screen.right() - inner_right < min_side {
+            return None;
+        }
+        let side = LANDSCAPE_SIDE_INSET * unit;
+        // Each board must hold the clock heading on one line at the larger pitch.
+        let pitch = crate::matrix::frame_pitch(self.radius) * LANDSCAPE_TEXT_SCALE;
+        let need = LANDSCAPE_MIN_CELLS * crate::matrix::cell(pitch) + 1.4 * pitch;
+        if inner_left - (screen.left() + side) < need || (screen.right() - side) - inner_right < need {
+            return None;
+        }
+        let top = screen.top() + LANDSCAPE_TOP_INSET * unit;
+        let bottom = screen.bottom() - LANDSCAPE_TOP_INSET * unit;
+        let boxes = [
+            Rect::from_min_max(Pos2::new(screen.left() + side, top), Pos2::new(inner_left, bottom)),
+            Rect::from_min_max(Pos2::new(inner_right, top), Pos2::new(screen.right() - side, bottom)),
+        ];
+        let shadow = board_shadow_px(self.radius);
+        let window = Rect::from_min_max(
+            Pos2::new(boxes[0].right() + shadow + 1.0, screen.top()),
+            Pos2::new(boxes[1].left() - shadow - 1.0, screen.bottom()),
+        );
+        Some(Self {
+            boxes,
+            pitch,
+            landscape: true,
+            window: Some(window),
+            ..*self
+        })
+    }
+
+    /// The portrait column: both boards side by side under the dial.
+    pub fn column(screen: Rect, center: Pos2, diameter: f32) -> Self {
         let radius = (diameter * 0.5).max(1.0);
         let gutter = GUTTER * radius;
         // Outer edges of the chrome trough, clamped to the side margin.
@@ -74,6 +164,9 @@ impl KioskLayout {
             radius,
             boxes,
             status,
+            pitch: crate::matrix::frame_pitch(radius),
+            landscape: false,
+            window: None,
         }
     }
 
@@ -225,8 +318,8 @@ mod tests {
     #[test]
     fn moving_the_face_moves_the_boxes_by_the_same_amount() {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
-        let a = KioskLayout::new(screen, Pos2::new(960.0, 300.0), 600.0);
-        let b = KioskLayout::new(screen, Pos2::new(1100.0, 360.0), 600.0);
+        let a = KioskLayout::column(screen, Pos2::new(960.0, 300.0), 600.0);
+        let b = KioskLayout::column(screen, Pos2::new(1100.0, 360.0), 600.0);
         let shift = b.boxes[0].min - a.boxes[0].min;
         assert!((shift - vec2(140.0, 60.0)).length() < 0.5, "{shift:?}");
         assert!((b.center.x - a.center.x - 140.0).abs() < 0.01);
@@ -235,7 +328,7 @@ mod tests {
     #[test]
     fn boxes_stay_above_the_status_bar_and_clear_of_the_dial() {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
-        let layout = KioskLayout::new(screen, Pos2::new(640.0, 280.0), 560.0);
+        let layout = KioskLayout::column(screen, Pos2::new(640.0, 280.0), 560.0);
         for panel in layout.boxes {
             assert!(panel.bottom() <= layout.status.top() + 0.5);
             assert!(
@@ -254,7 +347,7 @@ mod tests {
             (420.0, Pos2::new(700.0, 210.0)),
             (880.0, Pos2::new(960.0, 440.0)),
         ] {
-            let layout = KioskLayout::new(screen, center, diameter);
+            let layout = KioskLayout::column(screen, center, diameter);
             let span = layout.boxes[1].right() - layout.boxes[0].left();
             let trough = diameter * crate::gauges::TROUGH_OUT;
             assert!(
@@ -288,7 +381,7 @@ mod tests {
             let diameter = fit_diameter(viewport);
             let center = Pos2::new(w * 0.5, TOP_MARGIN + diameter * 0.5);
             let screen = Rect::from_min_size(Pos2::ZERO, viewport);
-            let layout = KioskLayout::new(screen, center, diameter);
+            let layout = KioskLayout::column(screen, center, diameter);
             let span = layout.boxes[1].right() - layout.boxes[0].left();
             let trough = diameter * crate::gauges::TROUGH_OUT;
             let limit = w - 2.0 * SIDE_MARGIN;
@@ -327,9 +420,27 @@ mod tests {
         );
         let screen = Rect::from_min_size(Pos2::ZERO, viewport);
         let center = Pos2::new(viewport.x * 0.5, TOP_MARGIN + fitted * 0.5);
-        let layout = KioskLayout::new(screen, center, fitted);
+        let layout = KioskLayout::column(screen, center, fitted);
         let span = layout.boxes[1].right() - layout.boxes[0].left();
         assert!((span - available_w).abs() < 1.5, "clamped span {span}");
+    }
+
+    #[test]
+    fn pi_portrait_stays_the_column_layout() {
+        use crate::Settings;
+        let viewport = vec2(1024.0, 1280.0);
+        let mut settings = Settings::default();
+        settings.top_pad = Some(0.248);
+        settings.dial_scale = 0.95;
+        settings.center_y = Some(422.0);
+        let (center, diameter) = settings.placement(viewport);
+        let screen = Rect::from_min_size(Pos2::ZERO, viewport);
+        let a = KioskLayout::new(screen, center, diameter);
+        let b = KioskLayout::column(screen, center, diameter);
+        assert!(!a.landscape && a.window.is_none());
+        assert_eq!(a.boxes, b.boxes);
+        assert_eq!(a.status, b.status);
+        assert_eq!(a.pitch, crate::matrix::frame_pitch(a.radius));
     }
 
     #[test]
@@ -360,7 +471,7 @@ mod tests {
         let right = window_outer(SKY_WEDGE, 135.0);
         assert!((right - std::f32::consts::SQRT_2).abs() < 0.02, "{right}");
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0));
-        let layout = KioskLayout::new(screen, Pos2::new(100.0, 80.0), 60.0);
+        let layout = KioskLayout::column(screen, Pos2::new(100.0, 80.0), 60.0);
         let corner = layout.point(225.0, 1.2);
         assert!(corner.x < layout.center.x && corner.y > layout.center.y);
         let shown = wheel_sample(0.04, 225.0, YEAR_WEDGE);

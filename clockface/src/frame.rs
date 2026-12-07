@@ -117,6 +117,17 @@ pub fn paint_backdrop(painter: &Painter, screen: Rect, layout: &KioskLayout) {
     paint_frame(painter, &geo);
 }
 
+/// The backdrop image alone (no frame), for the layer under the TV's video
+/// window. Nothing when the frame or the backdrop is off.
+pub fn paint_backdrop_image(painter: &Painter, screen: Rect) {
+    if !enabled() {
+        return;
+    }
+    if let Some(image) = load_background() {
+        paint_image_cover(painter, screen, &image);
+    }
+}
+
 // ---------------------------------------------------------------- backdrop
 
 struct Cached {
