@@ -31,6 +31,7 @@ mod status;
 mod sun_image;
 mod swatch;
 mod timewarp;
+mod venus;
 mod video;
 mod weather;
 #[cfg(all(target_arch = "wasm32", feature = "web"))]

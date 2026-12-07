@@ -47,6 +47,11 @@ pub fn paint(
     paint_moon_photo(painter, ctx, moon_at, aperture * MOON_RADIUS, phase);
 }
 
+/// Where the sun disc sits (center, radius), for things drawn beside it.
+pub fn sun_place(center: Pos2, aperture: f32) -> (Pos2, f32) {
+    disc_place(center, aperture, 315.0)
+}
+
 fn disc_place(center: Pos2, aperture: f32, degrees: f32) -> (Pos2, f32) {
     let along = direction(degrees) * (aperture * DISC_DISTANCE);
     (

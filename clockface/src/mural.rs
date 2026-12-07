@@ -409,9 +409,9 @@ fn paint_gear(
 }
 
 /// The great (year) wheel, concentric with the dial.
-pub const YEAR_GEAR: Gear = Gear { teeth: 120, spokes: 6, pitch: 1.36, rim: 0.035, hub: 0.10 };
+pub const YEAR_GEAR: Gear = Gear { teeth: 120, spokes: 6, pitch: 1.36, rim: 0.075, hub: 0.10 };
 /// Under the dial: day wheel, pinion, and the third wheel.
-pub const DAY_GEAR: Gear = Gear { teeth: 48, spokes: 5, pitch: 0.42, rim: 0.10, hub: 0.17 };
+pub const DAY_GEAR: Gear = Gear { teeth: 48, spokes: 5, pitch: 0.42, rim: 0.22, hub: 0.17 };
 pub const PINION: Gear = Gear { teeth: 16, spokes: 3, pitch: 0.14, rim: 0.20, hub: 0.36 };
 pub const THIRD_GEAR: Gear = Gear { teeth: 36, spokes: 4, pitch: 0.315, rim: 0.12, hub: 0.20 };
 
@@ -444,9 +444,98 @@ pub fn train(day: f32) -> [(Gear, egui::Vec2, f32); 3] {
 /// and the day train under it. Drawn before the dial and the boards.
 pub fn paint_gears(painter: &Painter, ctx: &Context, center: Pos2, radius: f32, year: f32, day: f32) {
     paint_gear(painter, ctx, center, radius, &YEAR_GEAR, year * 360.0, 1024);
-    for (g, at, turn) in train(day) {
+    engrave_ring(painter, center, radius, &YEAR_GEAR, 1.248, year * 360.0, 0.0, &YEAR_MARKS);
+    let train = train(day);
+    for (g, at, turn) in train {
         paint_gear(painter, ctx, center + at * radius, radius, &g, turn, 512);
     }
+    let (d, at, turn) = train[0];
+    let day_center = center + at * radius;
+    engrave_ring(painter, day_center, radius, &d, 0.0, turn, 180.0, &DAY_MARKS);
+    // The index marks: "now" on each wheel. Top of the year wheel; the day
+    // wheel reads at its bottom, where a pointer stands on the stage.
+    let year_tip = center.y - YEAR_GEAR.tip() * radius;
+    paint_index(painter, Pos2::new(center.x, year_tip + 0.07 * radius), radius, true);
+    let day_tip = day_center.y + d.tip() * radius;
+    paint_index(painter, Pos2::new(day_center.x, day_tip - 0.085 * radius), radius, false);
+}
+
+/// Labels on a wheel: (name, the fraction of the turn when it should sit
+/// under the index). The year wheel turns once per year with Jan 1 at 0;
+/// the season names are centered on each season (northern hemisphere), with
+/// a tick at each solstice and equinox.
+const YEAR_MARKS: [(&str, f32, f32); 4] = [
+    ("WINTER", 0.093, 0.970),
+    ("SPRING", 0.340, 0.214),
+    ("SUMMER", 0.597, 0.470),
+    ("AUTUMN", 0.848, 0.725),
+];
+/// The day wheel turns once per day with midnight at 0; ticks at 3, 9, 15 and 21 h.
+const DAY_MARKS: [(&str, f32, f32); 4] = [
+    ("NIGHT", 0.0, 0.875),
+    ("DAWN", 0.25, 0.125),
+    ("DAY", 0.5, 0.375),
+    ("DUSK", 0.75, 0.625),
+];
+
+/// Engraved labels and ticks on a wheel's rim. A label at fraction `f` is cut
+/// at wheel angle `index - f*360`, so it comes under the fixed index (screen
+/// angle `index`, clockwise from 12) when the turn is `f*360`. `min_r` keeps the
+/// text clear of anything drawn over the inner rim (the dial's trough).
+fn engrave_ring(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    g: &Gear,
+    min_r: f32,
+    turn: f32,
+    index: f32,
+    marks: &[(&str, f32, f32)],
+) {
+    let m = g.module();
+    let root = g.pitch - 1.25 * m;
+    let rim_in = (root - g.rim * g.pitch).max(min_r);
+    let mid = 0.5 * (rim_in + root) * radius;
+    let band = (root - rim_in) * radius;
+    let size = (band * 0.62).clamp(7.0, 22.0);
+    let font = egui::FontId::new(size, egui::FontFamily::Name("serif".into()));
+    let dark = Color32::from_rgb(58, 36, 6);
+    let light = Color32::from_rgba_unmultiplied(255, 240, 190, 150);
+    let at = |deg: f32, r: f32| {
+        let a = deg.to_radians();
+        center + egui::vec2(a.sin(), -a.cos()) * r
+    };
+    for &(name, f, tick) in marks {
+        // Tick between two labels: a short engraved line across the band.
+        let ta = turn + index - tick * 360.0;
+        let (p0, p1) = (at(ta, mid - band * 0.42), at(ta, mid + band * 0.42));
+        painter.line_segment([p0 + egui::vec2(0.8, 0.8), p1 + egui::vec2(0.8, 0.8)], egui::Stroke::new(1.0, light));
+        painter.line_segment([p0, p1], egui::Stroke::new(1.4, dark));
+        let a = turn + index - f * 360.0;
+        let screen = a.rem_euclid(360.0);
+        // Tangent text, flipped on the lower half so it never reads upside down.
+        let flip = screen > 90.0 && screen < 270.0;
+        let rot = if flip { screen + 180.0 } else { screen }.to_radians();
+        let galley = painter.layout_no_wrap(name.to_owned(), font.clone(), dark);
+        let half = galley.size() * 0.5;
+        let (s, c) = rot.sin_cos();
+        let offset = egui::vec2(half.x * c - half.y * s, half.x * s + half.y * c);
+        let p = at(a, mid) - offset;
+        painter.add(egui::epaint::TextShape::new(p + egui::vec2(0.9, 0.9), galley.clone(), light).with_override_text_color(light).with_angle(rot));
+        painter.add(egui::epaint::TextShape::new(p, galley, dark).with_angle(rot));
+    }
+}
+
+/// A small brass index pointer whose tip is at `tip`, pointing down (`down`) or up.
+fn paint_index(painter: &Painter, tip: Pos2, radius: f32, down: bool) {
+    let h = (0.075 * radius).clamp(9.0, 26.0);
+    let w = h * 0.55;
+    let s = if down { -1.0 } else { 1.0 };
+    let pts = vec![tip, Pos2::new(tip.x - w, tip.y + s * h), Pos2::new(tip.x + w, tip.y + s * h)];
+    let shadow: Vec<Pos2> = pts.iter().map(|p| *p + egui::vec2(1.5, 2.0)).collect();
+    painter.add(egui::Shape::convex_polygon(shadow, Color32::from_black_alpha(140), egui::Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(pts, Color32::from_rgb(241, 215, 139), egui::Stroke::new(1.2, Color32::from_rgb(30, 18, 4))));
+    painter.circle_filled(Pos2::new(tip.x, tip.y + s * h), w * 0.45, Color32::from_rgb(185, 138, 44));
 }
 
 fn raster_sized(svg: &str, size: u32) -> Option<Vec<u8>> {

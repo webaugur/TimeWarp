@@ -227,6 +227,11 @@ fn paint_masked(
             model.sky.moon_phase,
             model.sun.as_deref(),
         );
+        if crate::venus::mode() != crate::venus::VenusMode::Off {
+            let (sun_at, sun_r) = quarters::sun_place(center, aperture);
+            let venus = crate::venus::venus_at(model.now.with_timezone(&chrono::Utc));
+            crate::venus::paint(painter, sun_at, sun_r, aperture, &venus);
+        }
     }
     if show(Layer::Caption) {
         paint_weather_caption(painter, center, radius, &model.weather);
