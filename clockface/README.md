@@ -30,6 +30,21 @@ Each plate is a CC0 1.0 dedication ([Creative Commons Zero](https://creativecomm
 - **Calendar and forecast.** Two untitled boards under the wheels, together exactly as wide as the face, on a near-black field with a visible grid of unlit lamps. Letters and numbers are an original 5×7 amber dot matrix (about 16 px tall on the 643-pixel face). The lines are left-aligned, so each TimeWarp mark leads the line and is drawn in that same amber, not as a color emoji. The left board leads with the local time (a clock mark, then `HH:MM`, Swatch Internet Time `@BBB`, and the Cycles of Life color name, for example `10:08 @673 RED` in Indianapolis standard time). There are no seconds on that line. The beat is TimeWarp's: midnight BMT (UTC+1, no daylight saving), 86.4 seconds each, `@000` through `@999`. The board is redrawn when the minute changes or the beat changes, not every second., then the calendar: a calendar or holiday mark, the event, and the date or clock time indented under it. Those rows are the public holidays and the equinoxes and solstices from `timewarp`, with any `[events]` in the clockface file merged in. The right board leads with the local date (a calendar mark, then a line such as THU JAN 15 2026). A single row of lit lamps sits under each of those headings. One dark lamp row stays above the rule, and a full character cell of unlit lamps sits below it, then sunrise and sunset (⬆️ and ⬇️, the same marks TimeWarp uses), the season, the moon phase, and moonrise and moonset when that local day has them, then the five-day forecast. A wrapped line, on either board, continues two character cells in from the left. Rise, set, phase, and season boundaries come from `timewarp` (`sun`, `moon`, `rise`, `seasons`, each with `--json`). The NOAA and Schlyter math in this crate is the fallback. Times are the machine's local civil clock.
 - **Status bar.** The same dark lamp field, with lamps a little smaller than the boards. On the left: the hostname, the networked-computers mark (amber, like the frame marks), the IPv4 address of the interface that holds the default route, and a real fault when there is one. A missing `timewarp` binary, or a command that fails, adds one fault (`timewarp unavailable` or `timewarp failed`) and the clock keeps the built-in place, holidays, and sky. The crate version (`v` plus the package version) sits at the right edge. A long fault is cut with `...` so it does not run into the version. Loopback, docker, bridges, and tunnels are not listed, and neither is IPv6. A synced clock adds nothing. A missing address is an em dash. Nothing is invented.
 
+## Window frame and backdrop (wide screens)
+
+On a landscape screen such as the 1920x1080 TV, the portrait column leaves wide
+black sides. There the plate gets a backdrop image and a thin brass window frame
+(`src/frame.rs`): an L-shaped brass strip in each corner with rivets and a small
+fleur-de-lis, and a curling vine between the strips along the side edges and, shorter,
+along the top and bottom edges. The dial, boards and status bar do not move: nothing
+is drawn within 28 px (at 1080 p) of the column. The Pi's own portrait monitor has no
+side room, so it is unchanged.
+
+* `CLOCKFACE_FRAME=0` turns the frame and the backdrop off (default: on).
+* `CLOCKFACE_BACKGROUND=/path/to/image.png` selects the backdrop (PNG, covers the
+  screen). `none` for no backdrop. Default `/usr/local/share/clockface/timewarp-background.png`.
+  The image is a runtime asset on the Pi and is not part of this repository.
+
 ## TimeWarp data
 
 The place, the holiday list, and the daily almanac come from TimeWarp rather than from a second copy of those tables.
