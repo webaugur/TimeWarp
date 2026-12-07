@@ -99,6 +99,93 @@ fn sun_edge(nx: f32, ny: f32) -> Color32 {
     Color32::from_white_alpha((fade * 255.0).round() as u8)
 }
 
+/// One sunspot of the fallback face, in sun radii. `y` is positive downward.
+struct FallbackSpot {
+    x: f32,
+    y: f32,
+    /// Dark core radius.
+    umbra: f32,
+    /// Slightly lighter ring around the core, out to this radius.
+    penumbra: f32,
+    /// Stretch along the spot's long axis (1 = round).
+    stretch: f32,
+    /// Long-axis direction, radians.
+    angle: f32,
+    /// Wavy outline strength, so no two spots are the same perfect oval.
+    wobble: f32,
+    /// Phase of the wavy outline, radians.
+    phase: f32,
+}
+
+const fn spot(
+    x: f32,
+    y: f32,
+    umbra: f32,
+    penumbra: f32,
+    stretch: f32,
+    angle: f32,
+    wobble: f32,
+    phase: f32,
+) -> FallbackSpot {
+    FallbackSpot {
+        x,
+        y,
+        umbra,
+        penumbra,
+        stretch,
+        angle,
+        wobble,
+        phase,
+    }
+}
+
+/// Frowny face made of sunspots: two eyes, then five spots along a downturned
+/// arc (higher in the middle, ends drooping) for the mouth. Kept in the upper
+/// part of the disc, which the brass gears leave clear at 10:08 and other hours.
+const FALLBACK_FACE: [FallbackSpot; 7] = [
+    // Eyes.
+    spot(-0.30, -0.32, 0.075, 0.125, 1.10, 0.3, 0.10, 0.0),
+    spot(0.30, -0.32, 0.075, 0.125, 1.15, 2.6, 0.10, 1.7),
+    // Mouth, left end to right end.
+    spot(-0.42, 0.14, 0.050, 0.085, 1.20, 1.1, 0.12, 0.5),
+    spot(-0.24, 0.02, 0.055, 0.092, 1.25, 0.4, 0.10, 2.2),
+    spot(0.00, -0.03, 0.055, 0.092, 1.30, 0.0, 0.10, 3.9),
+    spot(0.24, 0.02, 0.055, 0.092, 1.25, -0.4, 0.10, 5.1),
+    spot(0.42, 0.14, 0.050, 0.085, 1.20, -1.1, 0.12, 1.1),
+];
+
+/// Brightness left inside a spot's umbra and in its penumbra.
+const UMBRA_LEVEL: f32 = 0.45;
+const PENUMBRA_LEVEL: f32 = 0.74;
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Brightness multiplier from the fallback face at `(nx, ny)`, 1 outside every spot.
+fn fallback_face(nx: f32, ny: f32) -> f32 {
+    let mut level = 1.0f32;
+    for s in &FALLBACK_FACE {
+        let dx = nx - s.x;
+        let dy = ny - s.y;
+        let (c, sn) = (s.angle.cos(), s.angle.sin());
+        let u = (dx * c + dy * sn) / s.stretch;
+        let v = -dx * sn + dy * c;
+        let d = (u * u + v * v).sqrt();
+        let theta = v.atan2(u);
+        let outline = 1.0
+            + s.wobble
+                * (0.6 * (3.0 * theta + s.phase).cos() + 0.4 * (5.0 * theta - s.phase).sin());
+        let d = d / outline;
+        let spot = UMBRA_LEVEL
+            + (PENUMBRA_LEVEL - UMBRA_LEVEL) * smoothstep(s.umbra * 0.85, s.umbra * 1.15, d)
+            + (1.0 - PENUMBRA_LEVEL) * smoothstep(s.penumbra * 0.8, s.penumbra * 1.1, d);
+        level = level.min(spot);
+    }
+    level
+}
+
 fn paint_drawn_sun(painter: &Painter, origin: Pos2, radius: f32) {
     paint_disc(
         painter,
@@ -107,14 +194,9 @@ fn paint_drawn_sun(painter: &Painter, origin: Pos2, radius: f32) {
         TextureId::default(),
         |nx, ny| {
             let t = (nx * nx + ny * ny).sqrt();
-            let spot = if (nx + 0.22).powi(2) + (ny - 0.08).powi(2) < 0.018 {
-                0.72
-            } else {
-                1.0
-            };
             let limb = 1.0 - 0.38 * t * t;
-            let g = limb * spot;
-            Color32::from_rgb((255.0 * g) as u8, (148.0 * g) as u8, (32.0 * limb) as u8)
+            let g = limb * fallback_face(nx, ny);
+            Color32::from_rgb((255.0 * g) as u8, (148.0 * g) as u8, (32.0 * g) as u8)
         },
         |_, _| Pos2::ZERO,
     );
