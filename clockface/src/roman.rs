@@ -403,6 +403,12 @@ fn paint_teardrop(
         paint_gold_pin(painter, hub, tip, perp, radius + 1.4, gain, true);
         paint_gold_pin(painter, hub, tip, perp, radius, gain, false);
     } else {
+        // Legibility halo (#79): first a 1 px shadowy outline 2 px out, then a
+        // 1 px halo in the tick's own color 1 px out, then the tick itself.
+        // Drawn behind, so the tick keeps its size, place and color.
+        if radius > 0.0 {
+            paint_minute_halo(painter, hub, tip, dir, radius, tick.color);
+        }
         painter.circle_filled(hub, radius.max(0.0), tick.color);
         if tick.inward > 0.0 && width > 0.0 {
             painter.add(Shape::convex_polygon(
@@ -412,6 +418,67 @@ fn paint_teardrop(
             ));
         }
     }
+}
+
+/// Shadowy outline behind the halo: a dark warm gray at partial alpha, so it
+/// reads as a soft shadow on the tan dial instead of a hard black ring.
+const TICK_OUTLINE: Color32 = Color32::from_rgba_unmultiplied_const(0x3a, 0x33, 0x2c, 140);
+/// Outline and halo width, in pixels (points at pixels_per_point 1).
+const TICK_HALO_PX: f32 = 1.0;
+
+fn paint_minute_halo(
+    painter: &Painter,
+    hub: Pos2,
+    tip: Pos2,
+    dir: Vec2,
+    radius: f32,
+    color: Color32,
+) {
+    let outline = teardrop_outline(hub, tip, dir, radius, 2.0 * TICK_HALO_PX);
+    painter.add(Shape::convex_polygon(outline, TICK_OUTLINE, Stroke::NONE));
+    let halo = teardrop_outline(hub, tip, dir, radius, TICK_HALO_PX);
+    painter.add(Shape::convex_polygon(halo, color, Stroke::NONE));
+}
+
+/// Outline of the minute tick grown outward by `grow` pixels.
+///
+/// The tick is the round head (radius `radius` at `hub`) plus the triangle to
+/// the point `tip`, which lies inward along `-dir`. The grown outline is the
+/// convex hull of the head circle grown to `radius + grow` and a disc of
+/// radius `grow` around the tip: the outer head arc, the two external tangent
+/// sides, and a round cap around the point. So the outline stays `grow`
+/// pixels from the tick on every side and never spikes past the point.
+fn teardrop_outline(hub: Pos2, tip: Pos2, dir: Vec2, radius: f32, grow: f32) -> Vec<Pos2> {
+    let perp = Vec2::new(-dir.y, dir.x);
+    let inward = -dir;
+    let len = (hub - tip).length();
+    let head = radius + grow;
+    let cap = grow;
+    // Angle, from the inward axis, of the external tangent points.
+    let psi = if len > 1e-3 {
+        (-(head - cap) / len).clamp(-1.0, 1.0).acos()
+    } else {
+        std::f32::consts::FRAC_PI_2
+    };
+    let at = |center: Pos2, a: f32, rad: f32| {
+        center + (perp * a.sin() + inward * a.cos()) * rad
+    };
+    let head_steps = 24;
+    let cap_steps = 8;
+    let mut pts = Vec::with_capacity(head_steps + cap_steps + 2);
+    // Head: from the left tangent point (-psi) around the outward end to the
+    // right tangent point (2*pi - psi, i.e. +psi the other way).
+    for i in 0..=head_steps {
+        let a = -psi - (std::f32::consts::TAU - 2.0 * psi) * (i as f32 / head_steps as f32);
+        pts.push(at(hub, a, head));
+    }
+    // Tip cap: from the right tangent point (+psi) around the inward end to
+    // the left tangent point (-psi).
+    for i in 0..=cap_steps {
+        let a = psi - 2.0 * psi * (i as f32 / cap_steps as f32);
+        pts.push(at(tip, a, cap));
+    }
+    pts
 }
 
 /// Raised gold pin: a tapered round body and a domed head.
