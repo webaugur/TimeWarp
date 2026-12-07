@@ -161,7 +161,10 @@ fn run() -> Result<(), String> {
         },
     )?;
 
-    let api_bind = match cli.api_bind.as_deref() {
+    // CLOCKFACE_API_BIND lets a systemd drop-in turn the API on without
+    // touching the kiosk launch script.
+    let env_bind = std::env::var("CLOCKFACE_API_BIND").ok().filter(|v| !v.trim().is_empty());
+    let api_bind = match cli.api_bind.as_deref().or(env_bind.as_deref()) {
         Some(addr) => Some(addr.parse::<std::net::SocketAddr>().map_err(|e| {
             format!("--api-bind {addr:?}: {e}")
         })?),

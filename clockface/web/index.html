@@ -4,23 +4,24 @@
 #c,#plate{position:absolute;left:0;top:0;display:block;width:100%;height:100%}</style></head>
 <body><img id="plate" alt=""><canvas id="c"></canvas>
 <script>var BOOT=performance.now();var q={};location.search.replace(/[?&]([^=]+)=([^&]*)/g,function(_,k,v){q[k]=decodeURIComponent(v)});if(q.nowasm){try{window.WebAssembly=undefined}catch(e){}}
-var API=q.api||"http://10.0.0.113:8090", LOG=q.log||"http://10.0.0.113:8765/tv";
-["error","warn"].forEach(function(k){var o=console[k];console[k]=function(){try{fetch(LOG+"?event=console_"+k+"&msg="+encodeURIComponent(Array.prototype.join.call(arguments," ").slice(0,600)))}catch(e){}return o.apply(console,arguments)}});
-window.onerror=function(m,s,l){try{fetch(LOG+"?event=error&msg="+encodeURIComponent(m+" @"+l))}catch(e){}};(function(){var img=document.getElementById("plate"),first=true;
+var API=q.api||"__CF_API__", LOG=q.log||"__CF_LOG__";if(LOG.indexOf("__CF")===0)LOG="";if(API.indexOf("__CF")===0)API="http://clock.local:8080";
+function LOGF(p){if(LOG)try{fetch(LOG+p)}catch(e){}}
+["error","warn"].forEach(function(k){var o=console[k];console[k]=function(){try{LOGF("?event=console_"+k+"&msg="+encodeURIComponent(Array.prototype.join.call(arguments," ").slice(0,600)))}catch(e){}return o.apply(console,arguments)}});
+window.onerror=function(m,s,l){try{LOGF("?event=error&msg="+encodeURIComponent(m+" @"+l))}catch(e){}};(function(){var img=document.getElementById("plate"),first=true;
 var timer=0;function size(){var w=innerWidth,h=innerHeight;if(window.tizen&&screen.width&&screen.height){w=screen.width;h=screen.height}return [Math.round(w*devicePixelRatio),Math.round(h*devicePixelRatio)]}
 addEventListener("resize",function(){clearTimeout(timer);timer=setTimeout(load,300)});
-function load(){clearTimeout(timer);var sz=size(),t0=Date.now(),n=new Image();n.onload=function(){img.src=n.src;if(first){first=false;fetch(LOG+"?event=plate&size="+sz.join("x")+"&ms="+(Date.now()-t0)+"&since_boot="+Math.round(performance.now()-BOOT))}};
-n.onerror=function(){fetch(LOG+"?event=plate_error")};n.src=API+"/api/v1/plate.png?w="+sz[0]+"&h="+sz[1]+"&t="+t0;
+function load(){clearTimeout(timer);var sz=size(),t0=Date.now(),n=new Image();n.onload=function(){img.src=n.src;if(first){first=false;LOGF("?event=plate&size="+sz.join("x")+"&ms="+(Date.now()-t0)+"&since_boot="+Math.round(performance.now()-BOOT))}};
+n.onerror=function(){LOGF("?event=plate_error")};n.src=API+"/api/v1/plate.png?w="+sz[0]+"&h="+sz[1]+"&t="+t0;
 timer=setTimeout(load,60500-Date.now()%60000)}if(!q.noplate)load()})();
 if(q.snap||window.tizen){var gc=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,a){if(/webgl/.test(t)){a=a||{};a.preserveDrawingBuffer=true}return gc.call(this,t,a)};var raf=window.requestAnimationFrame;window.requestAnimationFrame=function(cb){return raf.call(window,function(t){cb(t);if(window.CF_PENDING){window.CF_PENDING=false;CF_DO()}})};
 window.CF_GL=function(){try{var c=document.getElementById("c"),g=c.getContext("webgl")||c.getContext("experimental-webgl");if(!g)return "noctx";var w=c.width,h=c.height,px=new Uint8Array(w*h*4);g.readPixels(0,0,w,h,g.RGBA,g.UNSIGNED_BYTE,px);var n=0;for(var i=3;i<px.length;i+=4)if(px[i])n++;
 var ext=g.getSupportedExtensions().join(",");var d=g.getExtension("WEBGL_debug_renderer_info");return "lit="+n+"&err="+g.getError()+"&r="+encodeURIComponent(d?g.getParameter(d.UNMASKED_RENDERER_WEBGL):g.getParameter(g.RENDERER))+"&attrs="+encodeURIComponent(JSON.stringify(g.getContextAttributes()))+"&ext="+encodeURIComponent(ext)}catch(e){return "glerr="+encodeURIComponent(String(e))}};
-window.CF_DO=function(){fetch(LOG+"?event=gl&"+CF_GL());try{var c=document.getElementById("c"),p=document.getElementById("plate"),o=document.createElement("canvas");o.width=c.width;o.height=c.height;var x=o.getContext("2d");if(p.naturalWidth)x.drawImage(p,0,0,o.width,o.height);x.drawImage(c,0,0);
-fetch(LOG+"?event=snap&cw="+c.width+"&ch="+c.height+"&iw="+innerWidth+"&ih="+innerHeight);fetch(LOG.replace(/\/[^\/]*$/,"/snap"),{method:"POST",body:o.toDataURL("image/jpeg",0.8)})}catch(e){fetch(LOG+"?event=snap_error&msg="+encodeURIComponent(String(e)))}};
+window.CF_DO=function(){LOGF("?event=gl&"+CF_GL());try{var c=document.getElementById("c"),p=document.getElementById("plate"),o=document.createElement("canvas");o.width=c.width;o.height=c.height;var x=o.getContext("2d");if(p.naturalWidth)x.drawImage(p,0,0,o.width,o.height);x.drawImage(c,0,0);
+LOGF("?event=snap&cw="+c.width+"&ch="+c.height+"&iw="+innerWidth+"&ih="+innerHeight);if(LOG)fetch(LOG.replace(/\/[^\/]*$/,"/snap"),{method:"POST",body:o.toDataURL("image/jpeg",0.8)})}catch(e){LOGF("?event=snap_error&msg="+encodeURIComponent(String(e)))}};
 window.CF_SNAP=function(){window.CF_PENDING=true};setTimeout(CF_SNAP,q.snapms?+q.snapms:60000);setTimeout(CF_SNAP,150000)}
 document.addEventListener("keydown",function(e){if(e.keyCode===10009){try{tizen.application.getCurrentApplication().exit()}catch(x){}}});</script>
 <script src="polyfill.js"></script>
 <script src="clockface.tv.js"></script>
-<script>fetch(LOG+"?event=script_loaded&ms="+Math.round(performance.now()-BOOT)+"&wasm="+(typeof WebAssembly));
-start_clockface("c",API,LOG,BOOT,q.gl||"best").catch(function(e){fetch(LOG+"?event=start_error&msg="+encodeURIComponent(String(e)))});</script>
+<script>LOGF("?event=script_loaded&ms="+Math.round(performance.now()-BOOT)+"&wasm="+(typeof WebAssembly));
+start_clockface("c",API,LOG,BOOT,q.gl||"best").catch(function(e){LOGF("?event=start_error&msg="+encodeURIComponent(String(e)))});</script>
 </body></html>

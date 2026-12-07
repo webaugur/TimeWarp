@@ -802,19 +802,128 @@ fn chrony_sync() -> (String, SyncDto) {
 
 /// The static plate (everything but the hands) at `w`x`h`, as PNG, for
 /// clients that draw only the hands (the TV). Placement is
-/// `Settings::default().placement`, which the web build uses too. Cached per
-/// size and minute, because the board clock row changes once a minute.
+/// `Settings::default().placement`, which the web build uses too.
+///
+/// The software raster is slow on a Pi 3 (seconds), so requests never render:
+/// they read the newest finished PNG. The first request for a size starts a
+/// low-priority background thread that renders the plate for the *next* minute
+/// at :40 of every minute (so it is current when the minute turns) for as long
+/// as clients keep asking (5 minutes), then goes idle. Only the first request
+/// waits.
 fn plate_png(handle: &ApiHandle, w: u32, h: u32) -> Result<Vec<u8>, String> {
-    static CACHE: Mutex<Option<((u32, u32, i64), Arc<Vec<u8>>)>> = Mutex::new(None);
-    let now = Local::now();
-    let key = (w, h, now.timestamp() / 60);
-    if let Ok(cache) = CACHE.lock() {
-        if let Some((k, png)) = cache.as_ref() {
-            if *k == key {
-                return Ok(png.as_ref().clone());
+    use std::sync::Condvar;
+    struct State {
+        size: (u32, u32),
+        png: Option<Arc<Vec<u8>>>,
+        wanted_at: Instant,
+        running: bool,
+    }
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+    static READY: Condvar = Condvar::new();
+    static WAKE: Condvar = Condvar::new();
+
+    let mut guard = STATE.lock().map_err(|_| "plate lock")?;
+    let st = guard.get_or_insert(State {
+        size: (0, 0),
+        png: None,
+        wanted_at: Instant::now(),
+        running: false,
+    });
+    if st.size != (w, h) {
+        st.size = (w, h);
+        st.png = None;
+        WAKE.notify_all();
+    }
+    st.wanted_at = Instant::now();
+    if !st.running {
+        st.running = true;
+        let handle = handle.clone();
+        thread::Builder::new()
+            .name("clockface-plate-api".into())
+            .spawn(move || plate_loop(handle))
+            .map_err(|e| e.to_string())?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while st_png_missing(&guard) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("plate not ready".into());
+        }
+        guard = READY.wait_timeout(guard, left).map_err(|_| "plate lock")?.0;
+    }
+    return Ok(guard.as_ref().and_then(|s| s.png.clone()).map(|p| p.as_ref().clone()).unwrap_or_default());
+
+    fn st_png_missing(g: &Option<State>) -> bool {
+        g.as_ref().map(|s| s.png.is_none()).unwrap_or(true)
+    }
+
+    fn plate_loop(handle: ApiHandle) {
+        // Keep the kiosk smooth: lowest priority for this thread.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            extern "C" {
+                fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+                fn gettid() -> i32;
+            }
+            // PRIO_PROCESS on a thread id niceness-es only that thread on Linux.
+            let _ = setpriority(0, gettid() as u32, 19);
+        }
+        let mut raster = crate::raster::SoftwareRaster::new();
+        loop {
+            let (size, active) = {
+                let g = STATE.lock().expect("plate state");
+                let s = g.as_ref().expect("plate state");
+                (s.size, s.wanted_at.elapsed() < Duration::from_secs(300))
+            };
+            if active {
+                let started = Instant::now();
+                // Render for the minute that is about to start.
+                let now = Local::now() + chrono::Duration::seconds(30);
+                match render_plate(&handle, &mut raster, size, now) {
+                    Ok(png) => {
+                        if let Ok(mut g) = STATE.lock() {
+                            if let Some(s) = g.as_mut() {
+                                if s.size == size {
+                                    s.png = Some(Arc::new(png));
+                                }
+                            }
+                        }
+                        READY.notify_all();
+                        eprintln!(
+                            "clockface api: plate {}x{} in {:.1}s",
+                            size.0,
+                            size.1,
+                            started.elapsed().as_secs_f32()
+                        );
+                    }
+                    Err(err) => eprintln!("clockface api: plate: {err}"),
+                }
+            } else if let Ok(mut g) = STATE.lock() {
+                // Idle: free the PNG and the thread; the next request restarts both.
+                if let Some(s) = g.as_mut() {
+                    s.running = false;
+                    s.png = None;
+                }
+                return;
+            }
+            // Sleep to :40 of the next minute.
+            let t = Local::now();
+            let into = (t.timestamp() % 60) as u64;
+            let wait = if into < 40 { 40 - into } else { 100 - into };
+            // A size change wakes the loop early.
+            if let Ok(g) = STATE.lock() {
+                let _ = WAKE.wait_timeout(g, Duration::from_secs(wait.max(1)));
             }
         }
     }
+}
+
+fn render_plate(
+    handle: &ApiHandle,
+    raster: &mut crate::raster::SoftwareRaster,
+    (w, h): (u32, u32),
+    now: DateTime<Local>,
+) -> Result<Vec<u8>, String> {
     let snap = handle.snapshot();
     let place = snap.raw_place.clone().unwrap_or_default();
     let model = crate::kiosk::KioskModel {
@@ -836,7 +945,7 @@ fn plate_png(handle: &ApiHandle, w: u32, h: u32) -> Result<Vec<u8>, String> {
     };
     let (center, diameter) =
         crate::settings::Settings::default().placement(egui::vec2(w as f32, h as f32));
-    let rgba = crate::raster::SoftwareRaster::new().paint_static(w, h, center, diameter, &model)?;
+    let rgba = raster.paint_static(w, h, center, diameter, &model)?;
     let mut png = Vec::new();
     {
         let mut enc = png::Encoder::new(&mut png, w, h);
@@ -845,9 +954,6 @@ fn plate_png(handle: &ApiHandle, w: u32, h: u32) -> Result<Vec<u8>, String> {
         enc.set_compression(png::Compression::Fast);
         let mut writer = enc.write_header().map_err(|e| e.to_string())?;
         writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
-    }
-    if let Ok(mut cache) = CACHE.lock() {
-        *cache = Some((key, Arc::new(png.clone())));
     }
     Ok(png)
 }
