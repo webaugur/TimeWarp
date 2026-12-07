@@ -12,6 +12,7 @@ mod display;
 mod draw;
 mod events;
 mod fonts;
+mod frame;
 mod gauges;
 mod kiosk;
 mod layout;

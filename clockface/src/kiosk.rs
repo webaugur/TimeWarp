@@ -153,10 +153,13 @@ fn paint_masked(
     only: Option<Layer>,
 ) {
     let show = |layer: Layer| only.map(|only| only == layer).unwrap_or(true);
+    let layout = KioskLayout::new(screen, center, diameter);
     if only.is_none() {
         painter.rect_filled(screen, 0.0, Color32::BLACK);
+        // Wide screens only (the TV): backdrop and brass window frame in the
+        // side margins. Nothing is drawn in the column.
+        crate::frame::paint_backdrop(painter, screen, &layout);
     }
-    let layout = KioskLayout::new(screen, center, diameter);
     let radius = layout.radius;
     let aperture = APERTURE_R * radius;
 
