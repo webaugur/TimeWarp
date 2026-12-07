@@ -546,6 +546,10 @@ fn cached_rgba(
 
     let svg = apply_visibility(&theme.svg, &catalog(&theme.manifest), visible);
     let mut rgba = render_svg(&svg, width, height, theme.resources_dir.as_deref())?;
+    if theme.resources_dir.is_none() {
+        // The shipped theme's land gets grain once here, inside the cache.
+        ground_grain(&mut rgba, width, height);
+    }
     // A few levels of stable noise. A long vertical gradient otherwise posts
     // as horizontal bands once it is quantized to 8 bits.
     dither(&mut rgba);
@@ -558,6 +562,61 @@ fn cached_rgba(
         });
     }
     Ok(rgba)
+}
+
+/// Lattice value noise in 0..1, smooth, stable (no RNG state).
+fn value_noise(x: f32, y: f32) -> f32 {
+    let hash = |i: i32, j: i32| {
+        let mut h = (i as u32).wrapping_mul(0x8da6_b343) ^ (j as u32).wrapping_mul(0xd816_3841);
+        h ^= h >> 13;
+        h = h.wrapping_mul(0x85eb_ca6b);
+        h ^= h >> 16;
+        (h & 0xffff) as f32 / 65535.0
+    };
+    let (xi, yi) = (x.floor(), y.floor());
+    let (fx, fy) = (x - xi, y - yi);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let (i, j) = (xi as i32, yi as i32);
+    let a = hash(i, j) + (hash(i + 1, j) - hash(i, j)) * sx;
+    let b = hash(i, j + 1) + (hash(i + 1, j + 1) - hash(i, j + 1)) * sx;
+    a + (b - a) * sy
+}
+
+/// Texture for the land: three octaves of value noise, stretched sideways
+/// and finer toward the horizon (a cheap perspective), modulating brightness
+/// and a little warmth, plus a soft darkening toward the 6 o'clock edge.
+/// Runs once per cached render (the theme, the visible layers and the size),
+/// about one multiply-add per octave per pixel, so a Pi 4 does it in tens of ms.
+fn ground_grain(rgba: &mut [u8], width: u32, height: u32) {
+    // The theme's land starts near y = 200 of 500.
+    let horizon = (height as f32 * 0.40) as u32;
+    let scale = width as f32 / 1000.0;
+    for y in horizon..height {
+        let t = (y - horizon) as f32 / (height - horizon).max(1) as f32;
+        // Rows near the horizon are "far": finer, flatter grain.
+        let near = 0.25 + 0.75 * t;
+        let fx = 1.0 / (26.0 * scale * near);
+        let fy = 1.0 / (7.0 * scale * near);
+        let shade = 1.0 - 0.16 * t * t;
+        for x in 0..width {
+            let i = ((y * width + x) * 4) as usize;
+            let px = &mut rgba[i..i + 4];
+            if px[3] < 250 {
+                continue;
+            }
+            let (u, v) = (x as f32 * fx, y as f32 * fy);
+            let n = value_noise(u, v) * 0.55 + value_noise(u * 2.3 + 17.0, v * 2.3) * 0.30 + value_noise(u * 5.1, v * 5.1 + 9.0) * 0.15;
+            let warm = value_noise(u * 0.31 + 3.0, v * 0.31 + 41.0) - 0.5;
+            let luma = (px[0] as u32 * 3 + px[1] as u32 * 6 + px[2] as u32) / 10;
+            // Snow and pale things keep most of their smoothness.
+            let amount = if luma > 215 { 0.35 } else { 1.0 } * (0.45 + 0.55 * near);
+            let gain = shade * (1.0 + 0.22 * (n - 0.5) * amount);
+            let tint = [12.0 * warm * amount, 4.0 * warm * amount, -10.0 * warm * amount];
+            for k in 0..3 {
+                px[k] = (px[k] as f32 * gain + tint[k]).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 }
 
 fn dither(rgba: &mut [u8]) {
@@ -818,5 +877,40 @@ mod tests {
             px[0] > 40 && spread < 90,
             "mid sky should be the overcast photograph, got {px:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod ground_tests {
+    use super::*;
+
+    /// Each season renders with textured land; with CLOCKFACE_DUMP_DIR set the
+    /// strips are written as ground-<season>.png for a look.
+    #[test]
+    fn seasonal_ground_has_texture() {
+        let theme = Theme::from_parts(DEFAULT_SVG, DEFAULT_TOML).expect("default theme");
+        for season in ["spring", "summer", "autumn", "winter"] {
+            let mut visible: BTreeSet<String> = theme.manifest.always.iter().cloned().collect();
+            visible.insert("sky-clear".into());
+            visible.insert(format!("ground-{season}"));
+            visible.insert(format!("leaves-{season}"));
+            let (w, h) = (800u32, 400u32);
+            let started = std::time::Instant::now();
+            let rgba = cached_rgba(&theme, &visible, w, h).expect("renders");
+            eprintln!("ground {season}: {:?}", started.elapsed());
+            // Land rows vary: not one flat fill.
+            let row = (h as f32 * 0.8) as u32;
+            let lumas: Vec<i32> = (300..700)
+                .map(|x| {
+                    let i = ((row * w + x) * 4) as usize;
+                    rgba[i] as i32 + rgba[i + 1] as i32 + rgba[i + 2] as i32
+                })
+                .collect();
+            let (lo, hi) = (lumas.iter().min().unwrap(), lumas.iter().max().unwrap());
+            assert!(hi - lo > 24, "{season} ground is flat: {lo}..{hi}");
+            if let Ok(dir) = std::env::var("CLOCKFACE_DUMP_DIR") {
+                let _ = crate::raster::write_png(&std::path::Path::new(&dir).join(format!("ground-{season}.png")), w, h, &rgba);
+            }
+        }
     }
 }
