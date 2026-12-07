@@ -271,6 +271,9 @@ fn paint_masked(
         );
     }
     if only.is_none() {
+        if let Some(stage) = layout.stage {
+            crate::frame::paint_stage(painter, stage);
+        }
         paint_boxes(painter, &layout, model);
     } else {
         paint_board_layer(painter, &layout, model, only.unwrap());

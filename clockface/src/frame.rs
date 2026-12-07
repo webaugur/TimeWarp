@@ -128,6 +128,44 @@ pub fn paint_backdrop_image(painter: &Painter, screen: Rect) {
     }
 }
 
+/// The stage ledge (issue #86): a brass top face catching the light, a
+/// darker front face, and a soft shadow under it. A few meshes, no texture.
+pub fn paint_stage(painter: &Painter, rect: Rect) {
+    let h = rect.height();
+    let top_h = (h * 0.32).max(3.0);
+    for (grow, alpha) in [(6.0f32, 30u8), (3.5, 50), (1.5, 80)] {
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left() + 2.0, rect.top() + 3.0),
+                Pos2::new(rect.right() + grow * 0.5, rect.bottom() + grow),
+            ),
+            grow,
+            Color32::from_black_alpha(alpha),
+        );
+    }
+    let flat = Map { origin: Pos2::ZERO, sx: 1.0, sy: 1.0 };
+    // Top face: brass across its depth, bright crown toward the front edge.
+    gradient_quad(painter, &flat, (rect.left(), rect.top(), rect.right(), rect.top() + top_h), false, |f| {
+        brass(0.15 + 0.7 * f)
+    });
+    // Front face: darker brass, lit at the top lip, falling to brown.
+    gradient_quad(painter, &flat, (rect.left(), rect.top() + top_h, rect.right(), rect.bottom()), false, |f| {
+        let c = brass(0.55 + 0.45 * f);
+        let k = 0.85 - 0.35 * f;
+        Color32::from_rgb((c.r() as f32 * k) as u8, (c.g() as f32 * k) as u8, (c.b() as f32 * k) as u8)
+    });
+    let line = |y: f32, color: Color32, w: f32| {
+        painter.add(Shape::line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(w, color)));
+    };
+    line(rect.top() + 0.5, Color32::from_rgba_unmultiplied(0x20, 0x12, 0x05, 220), 1.0);
+    line(rect.top() + top_h, Color32::from_rgba_unmultiplied(0xff, 0xec, 0xb4, 170), 1.0);
+    line(rect.bottom() - 0.5, Color32::from_rgba_unmultiplied(0x10, 0x08, 0x02, 230), 1.2);
+    // End caps.
+    for x in [rect.left(), rect.right()] {
+        painter.add(Shape::line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.2, Color32::from_rgba_unmultiplied(0x20, 0x12, 0x05, 220))));
+    }
+}
+
 // ---------------------------------------------------------------- backdrop
 
 struct Cached {

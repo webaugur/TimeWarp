@@ -44,7 +44,18 @@ pub struct KioskLayout {
     /// The see-through video window: the middle of the screen between the two
     /// side boards, top to bottom. `None` in the column (portrait) layout.
     pub window: Option<Rect>,
+    /// The stage (issue #86): a full-width brass ledge just above the status
+    /// bar, between the frame's bottom corners. Figures and video stand on it;
+    /// an alarm marquee will scroll along it. The side boards end above it.
+    /// `None` in the column (portrait) layout.
+    pub stage: Option<Rect>,
 }
+
+/// Stage height and its gap above the status bar, in pixels at 1080 p.
+pub const STAGE_HEIGHT: f32 = 40.0;
+const STAGE_GAP: f32 = 10.0;
+/// The stage ends this far from each screen edge, clear of the corner fleur-de-lis.
+pub const STAGE_SIDE_INSET: f32 = 100.0;
 
 /// Landscape boards unless `CLOCKFACE_LANDSCAPE` says no (`0`, `off`, `false`, `no`).
 pub fn landscape_allowed() -> bool {
@@ -98,7 +109,12 @@ impl KioskLayout {
             return None;
         }
         let top = screen.top() + LANDSCAPE_TOP_INSET * unit;
-        let bottom = screen.bottom() - LANDSCAPE_TOP_INSET * unit;
+        let stage_bottom = self.status.top() - STAGE_GAP * unit;
+        let stage = Rect::from_min_max(
+            Pos2::new(screen.left() + STAGE_SIDE_INSET * unit, stage_bottom - STAGE_HEIGHT * unit),
+            Pos2::new(screen.right() - STAGE_SIDE_INSET * unit, stage_bottom),
+        );
+        let bottom = (screen.bottom() - LANDSCAPE_TOP_INSET * unit).min(stage.top() - STAGE_GAP * unit);
         let boxes = [
             Rect::from_min_max(Pos2::new(screen.left() + side, top), Pos2::new(inner_left, bottom)),
             Rect::from_min_max(Pos2::new(inner_right, top), Pos2::new(screen.right() - side, bottom)),
@@ -113,6 +129,7 @@ impl KioskLayout {
             pitch,
             landscape: true,
             window: Some(window),
+            stage: Some(stage),
             ..*self
         })
     }
@@ -167,6 +184,7 @@ impl KioskLayout {
             pitch: crate::matrix::frame_pitch(radius),
             landscape: false,
             window: None,
+            stage: None,
         }
     }
 

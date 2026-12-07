@@ -1069,11 +1069,16 @@ mod tests {
         let [left, right] = layout.boxes;
         assert!(left.right() < column.boxes[0].left() && right.left() > column.boxes[1].right());
         assert!(left.height() > 0.75 * height as f32, "nearly full height: {left:?}");
+        let stage = layout.stage.expect("landscape has a stage");
+        assert!(left.bottom() < stage.top() && right.bottom() < stage.top());
+        assert!(stage.bottom() < layout.status.top());
+        assert!(stage.left() < left.left() + 20.0 && stage.right() > right.right() - 20.0);
         assert!((layout.pitch / column.pitch - 1.5).abs() < 1e-4);
         eprintln!(
             "landscape center {:?} radius {:.1} left {:?} right {:?} status {:?} window {:?} pitch {:.3} (column {:.3})",
             layout.center, layout.radius, left, right, layout.status, layout.window, layout.pitch, column.pitch
         );
+        eprintln!("stage {:?}", layout.stage);
         let model = KioskModel::for_screenshot(screenshot_time(), &settings.place);
         let mut raster = SoftwareRaster::new();
         let opaque = raster.paint_static(width, height, center, diameter, &model).unwrap();
@@ -1096,8 +1101,8 @@ mod tests {
             assert!(hits > 200, "day wheel rim should be solid, {hits}/360");
         }
         // Below the dial in the middle: see-through. The dial center and both boards: opaque.
-        // Lower left corner of the window, clear of the brass train.
-        let below = (window.x + 12, layout.status.top() as u32 - 30);
+        // Lower left corner of the window, above the stage, clear of the brass train.
+        let below = (window.x + 12, stage.top() as u32 - 20);
         assert!(below.1 < layout.status.top() as u32);
         assert_eq!(alpha(&windowed, below.0, below.1), 0);
         assert_eq!(alpha(&opaque, below.0, below.1), 255);
@@ -1106,6 +1111,8 @@ mod tests {
         assert_eq!(alpha(&windowed, right.center().x as u32, right.center().y as u32), 255);
         assert_eq!(alpha(&windowed, layout.status.center().x as u32, layout.status.center().y as u32), 255);
         // Outside the window the two plates are the same pixels.
+        let stage_mid = (stage.center().x as u32, stage.center().y as u32);
+        assert_eq!(alpha(&windowed, stage_mid.0, stage_mid.1), 255, "stage is opaque");
         for (x, y) in [(10u32, 10u32), (300, 540), (1900, 1070), (window.x - 2, 600)] {
             let i = ((y * width + x) * 4) as usize;
             assert_eq!(opaque[i..i + 4], windowed[i..i + 4], "({x},{y})");
