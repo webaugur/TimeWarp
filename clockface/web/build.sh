@@ -32,6 +32,7 @@ __wbg_set_wasm(wasm);
 if (wasm.__wbindgen_start) wasm.__wbindgen_start();
 window.start_clockface = start_clockface;
 window.CLOCKFACE_THIN = CLOCKFACE_THIN;
+window.CF_WASM_BYTES = function () { return wasm.memory.buffer.byteLength; };
 JS
 npx --yes esbuild "$tmp/entry.js" --bundle --format=iife --target=es2017 --minify --define:CLOCKFACE_THIN=$([ "${FEATURES:-web-thin}" = web-thin ] && echo true || echo false) --log-level=error --outfile="$out/clockface.tv.js"
 cp "$here/index.html" "$here/polyfill.js" "$out/"
