@@ -1082,8 +1082,22 @@ mod tests {
             .unwrap();
         let window = window.expect("landscape has a window");
         let alpha = |buf: &[u8], x: u32, y: u32| buf[((y * width + x) * 4 + 3) as usize];
+        // Brass gears under the dial: opaque brass somewhere on the day wheel's rim.
+        if crate::mural::gears_enabled() {
+            let [(day, at, _), ..] = crate::mural::train(crate::sky::day_fraction(model.now));
+            let c = center + at * layout.radius;
+            let hits = (0..360)
+                .filter(|deg| {
+                    let d = crate::roman::direction(*deg as f32) * (day.pitch * 0.97 * layout.radius);
+                    let p = c + d;
+                    alpha(&windowed, p.x as u32, p.y as u32) > 200
+                })
+                .count();
+            assert!(hits > 200, "day wheel rim should be solid, {hits}/360");
+        }
         // Below the dial in the middle: see-through. The dial center and both boards: opaque.
-        let below = (center.x as u32, (center.y + 1.4 * layout.radius) as u32);
+        // Lower left corner of the window, clear of the brass train.
+        let below = (window.x + 12, layout.status.top() as u32 - 30);
         assert!(below.1 < layout.status.top() as u32);
         assert_eq!(alpha(&windowed, below.0, below.1), 0);
         assert_eq!(alpha(&opaque, below.0, below.1), 255);

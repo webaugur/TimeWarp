@@ -1,7 +1,7 @@
 /* Video window for the landscape TV layout (issue #76). ES5: the Tizen 4 web engine is old.
  *
  * Off unless the Pi API reports a clip (/api/v1/video, from CLOCKFACE_VIDEO) or the page gets ?video=URL.
- * ?video=off forces it off. ?key=green|#rrggbb|off overrides the chroma key, ?keyfps=N caps the keyer,
+ * ?video=off forces it off. ?key=green|#rrggbb|off overrides the chroma key (?keyforce=1 skips the readback check), ?keyfps=N caps the keyer,
  * ?keyscale=0.5 sets the keyer's resolution, ?keylo=/?keyhi= set its soft edge.
  *
  * Layers, back to front: #backdrop (the scene picture, /api/v1/backdrop.png) < #vid (HTML5 video, the
@@ -27,6 +27,17 @@
     if (h === "green") h = "00ff00"; if (h === "blue") h = "0000ff";
     if (!/^[0-9a-fA-F]{6}$/.test(h)) return null;
     return [parseInt(h.substr(0, 2), 16) / 255, parseInt(h.substr(2, 2), 16) / 255, parseInt(h.substr(4, 2), 16) / 255];
+  }
+
+  /* Mean 0-255 level of a 32x18 copy of the current video frame, or -1 on error. */
+  function readback(v) {
+    try {
+      var pc = document.createElement("canvas"); pc.width = 32; pc.height = 18;
+      var px = pc.getContext("2d"); px.drawImage(v, 0, 0, 32, 18);
+      var d = px.getImageData(0, 0, 32, 18).data, sum = 0;
+      for (var i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+      return sum / (d.length / 4) / 3;
+    } catch (e) { return -1; }
   }
 
   var VS = "attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*0.5+0.5,0.5-p.y*0.5);gl_Position=vec4(p,0.0,1.0);}";
@@ -111,8 +122,19 @@
     v.src = abs(cfg.url);
     var p = v.play(); if (p && p.catch) p.catch(function (e) { log("?event=video_play_error&msg=" + encodeURIComponent(String(e))); });
     if (key) {
-      ks = keyer(v, key, q);
-      if (ks) { c.style.display = "block"; v.style.opacity = "0"; }
+      /* Key only when the page can read the decoded frames. The Samsung TV plays <video> on a hardware
+         plane under the web page; it reads back black, and a keyer would cover the video with black.
+         There the clip is shown unkeyed (the browser still composites it under the transparent plate). */
+      var tries = 0;
+      var probe = function () {
+        var l = readback(v);
+        if (l > 0.5 || q.keyforce) {
+          ks = keyer(v, key, q);
+          if (ks) { window.CF_VIDEO.key = ks; c.style.display = "block"; v.style.opacity = "0"; log("?event=video_key_on&luma=" + l); }
+        } else if (++tries < 6) setTimeout(probe, 1500);
+        else log("?event=video_key_unavailable&reason=readback_black");
+      };
+      v.addEventListener("playing", function () { setTimeout(probe, 1000); });
     }
     var lastDecoded = 0, lastKey = 0, lastAt = Date.now();
     setInterval(function () {
@@ -122,8 +144,11 @@
       var kfps = ks ? ((ks.frames - lastKey) / dt).toFixed(1) : "off";
       var kms = ks && ks.frames > lastKey ? (ks.ms / ks.frames).toFixed(1) : "na";
       lastDecoded = dec || 0; lastKey = ks ? ks.frames : 0; lastAt = now;
+      /* Can the page read the decoded frames? (A hardware video plane reads back black, and then neither
+         the snapshot nor the chroma key can see the video.) */
+      var luma = readback(v); luma = luma < 0 ? "err" : luma.toFixed(1);
       log("?event=video_stats&t=" + v.currentTime.toFixed(1) + "&paused=" + v.paused + "&rs=" + v.readyState + "&video_fps=" + vfps +
-        "&dropped=" + drop + "&key_fps=" + kfps + "&key_ms=" + kms);
+        "&decoded=" + dec + "&dropped=" + drop + "&readback_luma=" + luma + "&key_fps=" + kfps + "&key_ms=" + kms);
     }, 10000);
     window.CF_VIDEO = { cfg: cfg, video: v, key: ks };
   }

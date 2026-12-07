@@ -1,5 +1,7 @@
 //! Year and civil-day wheel art. The kiosk leaves those corners black; this module
 //! still rasterizes the discs so the sampling tests can check the old layout.
+//! On landscape screens the brass gear train at the bottom of this file is the
+//! live year and day wheels (`paint_gears`).
 //!
 //! Each wheel is an SVG disc (`scenes/wheels/year.svg`, `scenes/wheels/day.svg`)
 //! rasterized once and turned about the shaft. The dial covers the inside of the
@@ -212,5 +214,302 @@ mod tests {
             noon[0] > 180 && noon[1] > 160,
             "sun should be bright, {noon:?}"
         );
+    }
+}
+
+// ------------------------------------------------------------ brass gears
+//
+// Landscape middle layer (issue #76): a Black Forest style train of thin,
+// polished brass wheels between the backdrop (or video) and the dial. Each
+// wheel is an SVG generated here, rasterized once by resvg into a texture
+// (cached), and drawn as one rotated, textured quad, so turning it costs
+// four vertices and no SVG work per frame. The shading is a radial gradient
+// about the wheel's own shaft, so the highlight bands stay put as it turns.
+//
+// The great wheel is concentric with the dial and turns once per year; only
+// its rim and teeth show around the chrome. Under the dial the day wheel
+// (48 teeth) turns once per day and drives a 16-tooth pinion and a 36-tooth
+// wheel, with real meshing ratios (3:1 and 3:4).
+
+/// Gears on unless `CLOCKFACE_GEARS` says no (`0`, `off`, `false`, `no`).
+pub fn gears_enabled() -> bool {
+    !matches!(
+        std::env::var("CLOCKFACE_GEARS").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        "0" | "off" | "false" | "no"
+    )
+}
+
+/// One wheel of the train.
+#[derive(Clone, Copy, Debug)]
+pub struct Gear {
+    pub teeth: u32,
+    pub spokes: u32,
+    /// Pitch radius in face radii.
+    pub pitch: f32,
+    /// Rim width as a fraction of the pitch radius.
+    pub rim: f32,
+    /// Hub outer radius as a fraction of the pitch radius.
+    pub hub: f32,
+}
+
+impl Gear {
+    fn module(&self) -> f32 {
+        2.0 * self.pitch / self.teeth as f32
+    }
+    /// Tip radius in face radii.
+    pub fn tip(&self) -> f32 {
+        self.pitch + self.module()
+    }
+}
+
+/// Polished brass, dark to bright, sRGB.
+const BRASS_DARK: &str = "#4a3209";
+const BRASS_MID: &str = "#b98a2c";
+const BRASS_LIGHT: &str = "#f1d78b";
+const BRASS_SPEC: &str = "#fff3c6";
+
+fn gear_svg(g: &Gear) -> String {
+    use std::fmt::Write as _;
+    // The view is 1000 units; the tips are at 480 so the outline fits.
+    let tip = 480.0f32;
+    let s = tip / g.tip();
+    let rp = g.pitch * s;
+    let m = g.module() * s;
+    let r_tip = rp + m;
+    let r_root = rp - 1.25 * m;
+    let rim_in = (r_root - g.rim * rp).max(r_root * 0.3);
+    let hub_out = g.hub * rp;
+    let hub_in = hub_out * 0.45;
+    let spoke_w = (0.055 * rp).max(m * 0.9);
+    let n = g.teeth as usize;
+    let pt = |r: f32, deg: f32| {
+        let a = deg.to_radians();
+        (500.0 + r * a.sin(), 500.0 - r * a.cos())
+    };
+    // Outer contour: trapezoid teeth with a little arc on the root and tip.
+    let mut d = String::new();
+    let pitch_deg = 360.0 / n as f32;
+    for k in 0..n {
+        let t = k as f32 * pitch_deg;
+        let pts = [
+            (r_root, t - 0.50 * pitch_deg),
+            (r_root, t - 0.30 * pitch_deg),
+            (r_tip, t - 0.14 * pitch_deg),
+            (r_tip, t + 0.14 * pitch_deg),
+            (r_root, t + 0.30 * pitch_deg),
+        ];
+        for (i, (r, a)) in pts.iter().enumerate() {
+            let (x, y) = pt(*r, *a);
+            let cmd = if k == 0 && i == 0 { 'M' } else { 'L' };
+            let _ = write!(d, "{cmd}{x:.1},{y:.1} ");
+        }
+    }
+    d.push('Z');
+    // Cut out the middle (even-odd), then add the spokes and the hub.
+    let circle = |r: f32| {
+        format!(
+            "M{:.1},500 a{r:.1},{r:.1} 0 1,0 {:.1},0 a{r:.1},{r:.1} 0 1,0 {:.1},0 Z",
+            500.0 - r,
+            2.0 * r,
+            -2.0 * r
+        )
+    };
+    let rim_path = format!("{d} {}", circle(rim_in));
+    let hub_path = format!("{} {}", circle(hub_out), circle(hub_in));
+    let mut spokes = String::new();
+    for k in 0..g.spokes {
+        let a = k as f32 * 360.0 / g.spokes as f32 + 0.5 * pitch_deg;
+        let _ = write!(
+            spokes,
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" transform=\"rotate({a:.2} 500 500)\"/>",
+            500.0 - spoke_w * 0.5,
+            500.0 - rim_in - 2.0,
+            spoke_w,
+            rim_in - hub_out + 4.0,
+            spoke_w * 0.3
+        );
+    }
+    // Radial shading about the shaft: a bright crown across the rim, the
+    // spokes and the hub, dark at each edge, so it reads as turned metal.
+    let o = |r: f32| (r / 500.0).clamp(0.0, 1.0);
+    let rim_mid = 0.5 * (rim_in + r_root);
+    let stops = [
+        (o(hub_in), BRASS_DARK),
+        (o(hub_in + (hub_out - hub_in) * 0.4), BRASS_SPEC),
+        (o(hub_out), BRASS_MID),
+        (o(hub_out + 4.0), BRASS_LIGHT),
+        (o(rim_in - 4.0), BRASS_MID),
+        (o(rim_in), BRASS_DARK),
+        (o(rim_mid - (r_root - rim_in) * 0.15), BRASS_LIGHT),
+        (o(rim_mid), BRASS_SPEC),
+        (o(r_root), BRASS_MID),
+        (o(r_tip), BRASS_DARK),
+    ];
+    let mut grad = String::new();
+    let mut last = 0.0f32;
+    for (off, color) in stops {
+        let off = off.max(last);
+        last = off;
+        let _ = write!(grad, "<stop offset=\"{off:.4}\" stop-color=\"{color}\"/>");
+    }
+    let edge = (m * 0.10).clamp(1.5, 5.0);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1000 1000\">\
+<defs><radialGradient id=\"b\" gradientUnits=\"userSpaceOnUse\" cx=\"500\" cy=\"500\" r=\"500\">{grad}</radialGradient></defs>\
+<g fill=\"none\" stroke=\"#1e1204\" stroke-width=\"{w2:.1}\" stroke-linejoin=\"round\">\
+<path d=\"{rim_path}\" fill-rule=\"evenodd\"/><path d=\"{hub_path}\" fill-rule=\"evenodd\"/><g>{spokes}</g></g>\
+<g fill=\"url(#b)\"><path d=\"{rim_path}\" fill-rule=\"evenodd\"/><path d=\"{hub_path}\" fill-rule=\"evenodd\"/>{spokes}</g>\
+<circle cx=\"500\" cy=\"500\" r=\"{hub_in:.1}\" fill=\"none\" stroke=\"{BRASS_SPEC}\" stroke-opacity=\"0.6\" stroke-width=\"{edge:.1}\"/>\
+</svg>",
+        w2 = edge * 2.2,
+    )
+}
+
+fn gear_texture(ctx: &Context, g: &Gear, size: u32) -> Option<egui::TextureHandle> {
+    let svg = gear_svg(g);
+    let rgba = raster_sized(&svg, size)?;
+    let name = format!("gear-{}-{}-{}-{size}", g.teeth, g.spokes, (g.pitch * 1000.0) as i32);
+    let image = egui::ColorImage::from_rgba_premultiplied([size as usize, size as usize], &rgba);
+    Some(ctx.load_texture_cached(&name, Id::unique(name.as_str()), image, TextureOptions::LINEAR))
+}
+
+/// One wheel as a rotated textured quad. `turn` is in degrees, clockwise.
+/// A soft shadow (the same texture, black, offset down-right) goes under it.
+fn paint_gear(
+    painter: &Painter,
+    ctx: &Context,
+    center: Pos2,
+    radius: f32,
+    g: &Gear,
+    turn: f32,
+    size: u32,
+) {
+    let Some(texture) = gear_texture(ctx, g, size) else {
+        return;
+    };
+    // Texture half-width in face radii: the tips are at 480/500 of it.
+    let half = g.tip() * radius * 500.0 / 480.0;
+    let a = turn.to_radians();
+    let (sin, cos) = a.sin_cos();
+    let quad = |c: Pos2, color: Color32| {
+        let mut mesh = Mesh::with_texture(texture.id());
+        for (dx, dy, u, v) in [(-1.0, -1.0, 0.0, 0.0), (1.0, -1.0, 1.0, 0.0), (1.0, 1.0, 1.0, 1.0), (-1.0, 1.0, 0.0, 1.0)] {
+            let x = dx * half;
+            let y = dy * half;
+            let p = Pos2::new(c.x + x * cos - y * sin, c.y + x * sin + y * cos);
+            mesh.vertices.push(Vertex { pos: p, uv: Pos2::new(u, v), color });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+    };
+    let lift = (0.012 * radius).clamp(2.0, 8.0);
+    quad(center + egui::vec2(lift, lift * 1.4), Color32::from_black_alpha(120));
+    quad(center, Color32::WHITE);
+}
+
+/// The great (year) wheel, concentric with the dial.
+pub const YEAR_GEAR: Gear = Gear { teeth: 120, spokes: 6, pitch: 1.36, rim: 0.035, hub: 0.10 };
+/// Under the dial: day wheel, pinion, and the third wheel.
+pub const DAY_GEAR: Gear = Gear { teeth: 48, spokes: 5, pitch: 0.42, rim: 0.10, hub: 0.17 };
+pub const PINION: Gear = Gear { teeth: 16, spokes: 3, pitch: 0.14, rim: 0.20, hub: 0.36 };
+pub const THIRD_GEAR: Gear = Gear { teeth: 36, spokes: 4, pitch: 0.315, rim: 0.12, hub: 0.20 };
+
+/// Where the day train sits, relative to the dial center, in face radii, and
+/// each wheel's angle (degrees) for a day fraction. The pinion and the third
+/// wheel are meshed with honest ratios and tooth phase.
+pub fn train(day: f32) -> [(Gear, egui::Vec2, f32); 3] {
+    let d = DAY_GEAR;
+    let p = PINION;
+    let t = THIRD_GEAR;
+    let c1 = egui::vec2(-0.55, 1.70);
+    let phi1: f32 = -20.0; // pinion direction from the day wheel, degrees from +x
+    let phi2: f32 = 25.0; // third wheel direction from the pinion
+    let dir = |deg: f32| egui::vec2(deg.to_radians().cos(), deg.to_radians().sin());
+    let c2 = c1 + dir(phi1) * (d.pitch + p.pitch);
+    let c3 = c2 + dir(phi2) * (p.pitch + t.pitch);
+    let a1 = day * 360.0;
+    // Contact line angle in the clockwise-from-12 convention.
+    let clock = |deg: f32| deg + 90.0;
+    let mesh = |a_in: f32, n_in: u32, n_out: u32, line: f32| {
+        let l = clock(line);
+        l + 180.0 - (n_in as f32 / n_out as f32) * (a_in - l) + 180.0 / n_out as f32
+    };
+    let a2 = mesh(a1, d.teeth, p.teeth, phi1);
+    let a3 = mesh(a2, p.teeth, t.teeth, phi2);
+    [(d, c1, a1), (p, c2, a2), (t, c3, a3)]
+}
+
+/// The brass train for the landscape window: the year wheel behind the dial,
+/// and the day train under it. Drawn before the dial and the boards.
+pub fn paint_gears(painter: &Painter, ctx: &Context, center: Pos2, radius: f32, year: f32, day: f32) {
+    paint_gear(painter, ctx, center, radius, &YEAR_GEAR, year * 360.0, 1024);
+    for (g, at, turn) in train(day) {
+        paint_gear(painter, ctx, center + at * radius, radius, &g, turn, 512);
+    }
+}
+
+fn raster_sized(svg: &str, size: u32) -> Option<Vec<u8>> {
+    static CACHE: Mutex<Vec<(u64, Vec<u8>)>> = Mutex::new(Vec::new());
+    let hash = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        svg.hash(&mut hasher);
+        size.hash(&mut hasher);
+        hasher.finish()
+    };
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((_, hit)) = guard.iter().find(|(key, _)| *key == hash) {
+            return Some(hit.clone());
+        }
+    }
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(size, size)?;
+    let s = tree.size();
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(size as f32 / s.width(), size as f32 / s.height()),
+        &mut pixmap.as_mut(),
+    );
+    let rgba = pixmap.take();
+    if let Ok(mut guard) = CACHE.lock() {
+        guard.push((hash, rgba.clone()));
+    }
+    Some(rgba)
+}
+
+#[cfg(test)]
+mod gear_tests {
+    use super::*;
+
+    #[test]
+    fn gears_are_see_through_brass() {
+        for g in [YEAR_GEAR, DAY_GEAR, PINION, THIRD_GEAR] {
+            let size = 256u32;
+            let rgba = raster_sized(&gear_svg(&g), size).expect("gear rasterizes");
+            let at = |x: u32, y: u32| &rgba[((y * size + x) * 4) as usize..((y * size + x) * 4 + 4) as usize];
+            let c = size / 2;
+            // Center hole and the gaps between spokes are clear.
+            assert_eq!(at(c, c)[3], 0, "{g:?} hub hole");
+            let open = (0..size).filter(|&x| at(x, c / 2 + c / 4)[3] == 0).count();
+            assert!(open > size as usize / 4, "{g:?} should be mostly open, {open}");
+            // Somewhere on the rim is opaque brass (red > blue).
+            let lit = (0..size).filter(|&y| { let p = at(c, y); p[3] > 200 && p[0] > p[2] + 40 }).count();
+            assert!(lit > 0, "{g:?} rim is brass");
+        }
+    }
+
+    #[test]
+    fn the_day_train_meshes_without_overlap() {
+        let [(d, c1, _), (p, c2, _), (t, c3, _)] = train(0.3);
+        assert!(((c2 - c1).length() - (d.pitch + p.pitch)).abs() < 1e-4);
+        assert!(((c3 - c2).length() - (p.pitch + t.pitch)).abs() < 1e-4);
+        // The day wheel and the third wheel do not touch.
+        assert!((c3 - c1).length() > d.tip() + t.tip());
+        // Ratios: the pinion turns 3x the day wheel, the third wheel 4/3x.
+        let [(_, _, a1), (_, _, a2), (_, _, a3)] = train(0.0);
+        let [(_, _, b1), (_, _, b2), (_, _, b3)] = train(0.01);
+        assert!(((b2 - a2) / (b1 - a1) + 3.0).abs() < 1e-3);
+        assert!(((b3 - a3) / (b1 - a1) - 48.0 / 36.0).abs() < 1e-3);
     }
 }

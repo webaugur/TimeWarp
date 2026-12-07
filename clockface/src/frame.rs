@@ -198,7 +198,7 @@ fn paint_image_cover(painter: &Painter, screen: Rect, image: &SunImage) {
 
 /// Brass across a strip or tube. `cross` is 0 on one edge, 1 on the other;
 /// the crown is a bright ridge just off center, the lower edge is brown.
-fn brass(cross: f32) -> Color32 {
+pub(crate) fn brass(cross: f32) -> Color32 {
     let c = cross.clamp(0.0, 1.0);
     let crown = (1.0 - ((c - 0.38) / 0.62).powi(2)).max(0.0);
     let edge = (1.0 - (2.0 * c - 1.0).abs()).max(0.0).sqrt();

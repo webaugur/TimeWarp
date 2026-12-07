@@ -192,6 +192,18 @@ fn paint_masked(
     }
     let radius = layout.radius;
     let aperture = APERTURE_R * radius;
+    // Landscape middle layer: brass year wheel and day train, over the
+    // backdrop (or the video window) and under the dial and the boards.
+    if only.is_none() && layout.landscape && crate::mural::gears_enabled() {
+        crate::mural::paint_gears(
+            painter,
+            painter.ctx(),
+            center,
+            radius,
+            crate::sky::year_fraction(model.now),
+            crate::sky::day_fraction(model.now),
+        );
+    }
 
     if show(Layer::Sky) {
         // Lower half: the landscape, sky on the 9–3 line and ground toward 6.

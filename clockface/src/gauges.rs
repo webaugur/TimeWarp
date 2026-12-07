@@ -1086,8 +1086,11 @@ fn trough_color(deg: f32, r: f32) -> Color32 {
     let u = ((r - floor_in) / (floor_out - floor_in)).clamp(0.0, 1.0);
     let edge = u.min(1.0 - u);
     let shade = ((0.07 - edge) / 0.07).clamp(0.0, 1.0);
-    let glow = lamp_color(deg, u);
-    lerp_color(glow, Color32::from_rgb(0xa0, 0x62, 0x18), shade * 0.45)
+    // Polished brass across the trough floor (was a cream lamp glow): the
+    // same profile as the window frame strips, a bright crown just off center.
+    let _ = lamp_color(deg, u);
+    let metal = crate::frame::brass(u);
+    lerp_color(metal, Color32::from_rgb(0x5a, 0x3a, 0x0e), shade * 0.35)
 }
 
 fn chrome(u: f32) -> Color32 {
