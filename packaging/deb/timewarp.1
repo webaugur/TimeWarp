@@ -1,0 +1,47 @@
+.TH TIMEWARP 1 "December 2026" "timewarp 1.5.0" "User Commands"
+.SH NAME
+timewarp \- local date calculators and sky almanac
+.SH SYNOPSIS
+.B timewarp
+.RI [ options ]
+.I command
+.RI [ args ]
+.br
+.B timewarp
+.RB [ \-\-stdin " | " \- ]
+.SH DESCRIPTION
+.B timewarp
+does date arithmetic (including negative spans, where the end date is before the
+start), holidays, workdays, sun, moon and planet times, eclipses, satellite
+passes, JPL small-body lookups and tropical/sidereal charts. Typed dates are
+ISO 8601 only; a time starting with
+.B @
+is Swatch Internet Time. With no subcommand, a pipe or file on standard input
+is read as a stream of timewarp commands, one per line.
+.SH EXAMPLES
+.nf
+timewarp add P7M6D
+timewarp between 2026\-05\-31 2025\-04\-30
+timewarp sun \-\-city Indianapolis 2026\-07\-04
+.fi
+.SH OPTIONS
+Run
+.B timewarp help
+or
+.B timewarp help \fIcommand\fR
+for the full list of commands and their options.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Disable color and emoji output.
+.TP
+.B TIMEWARP_DEBUG
+Show Python tracebacks on error.
+.SH EXIT STATUS
+Errors print
+.B timewarp: ...
+on standard error and exit with status 2.
+.SH AUTHOR
+David L Norris <dave@webaugur.com>
+.SH SEE ALSO
+https://github.com/webaugur/TimeWarp

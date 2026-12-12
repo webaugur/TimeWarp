@@ -7,3 +7,5 @@ build/
 clockface/target/
 sdcard/cache/
 sdcard/out/
+
+packages/
