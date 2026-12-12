@@ -67,6 +67,7 @@ dep_for_soname() {
 }
 
 do_pack() {
+  local recs="timewarp"
   local arch="$1" bin ver_full deps libc_min soname d pkg stage doc kind
   bin="$(bin_path "$arch")"
   [[ -x "$bin" ]] || { echo "missing binary $bin (run: build-deb.sh build $arch)" >&2; exit 1; }
@@ -91,6 +92,8 @@ do_pack() {
   else
     kind="This amd64 build is the desktop build: it opens an X11 or Wayland window (fullscreen unless --windowed)."
     feat="desktop build: default features"
+    # winit and glutin open these at run time (not in NEEDED).
+    recs="timewarp, libegl1 | libgl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libwayland-client0, libwayland-egl1"
   fi
 
   pkg="$OUT_DIR/clockface_${ver_full}_${arch}.deb"
@@ -133,7 +136,7 @@ Section: utils
 Priority: optional
 Installed-Size: ${isize}
 Depends: ${deps}
-Recommends: timewarp
+Recommends: ${recs}
 Homepage: https://github.com/webaugur/TimeWarp
 Description: Roman-numeral grandfather clock kiosk
  clockface is a full-screen Roman-numeral grandfather clock with a sun and
@@ -144,6 +147,8 @@ Description: Roman-numeral grandfather clock kiosk
  Sounds and fonts are compiled in. It installs only the binary and docs; it
  does not install a service or write any configuration.
 EOF
+  find "$stage" -type d -exec chmod 0755 {} +
+  find "$stage/usr/share" -type f -exec chmod 0644 {} +
   find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
   dpkg-deb --root-owner-group --build "$stage" "$pkg" >/dev/null
   (cd "$OUT_DIR" && sha256sum "$(basename "$pkg")" > "$(basename "$pkg").sha256")
