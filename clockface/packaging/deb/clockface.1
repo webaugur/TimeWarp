@@ -1,0 +1,59 @@
+.TH CLOCKFACE 1 "December 2026" "clockface" "User Commands"
+.SH NAME
+clockface \- Roman-numeral grandfather clock kiosk
+.SH SYNOPSIS
+.B clockface
+[\fIOPTIONS\fR]
+.SH DESCRIPTION
+Full-screen grandfather clock with a sun and sky dial, weather, brass gauges,
+chimes and an optional read-only JSON API. The amd64 package opens an X11 or
+Wayland window. The arm64 package is the Raspberry Pi KMS build and draws
+directly to the display. Sounds and fonts are compiled in.
+.SH OPTIONS
+.TP
+.BI \-\-config " FILE"
+TOML settings file. Flags override it.
+.TP
+.B \-\-windowed, \-\-fullscreen
+Decorated window, or force fullscreen. \fB\-\-windowed\fR is ignored by the KMS build.
+.TP
+.BI \-\-width " N" ", \-\-height " N
+Window or screenshot size in pixels.
+.TP
+.BI \-\-diameter " N" ", \-\-center\-x " N ", \-\-center\-y " N
+Face size and position in pixels.
+.TP
+.BI \-\-lat " DEG" ", \-\-lon " DEG ", \-\-city " NAME"
+Location for the sky, weather and sun times.
+.TP
+.BI \-\-units " imperial|metric"
+Display units.
+.TP
+.B \-\-no\-audio
+No ticking or chimes.
+.TP
+.BI \-\-rotation " 0|90|180|270"
+Clockwise rotation (KMS build).
+.TP
+.BI \-\-api\-bind " ADDR"
+Serve the read-only JSON API, for example 0.0.0.0:8080.
+.TP
+.B \-\-api\-only
+Serve the API only, with no window. Needs \fB\-\-api\-bind\fR.
+.TP
+.BI \-\-screenshot " FILE"
+Write one PNG of the kiosk and exit. No display is opened.
+.TP
+.B \-h, \-\-help, \-V, \-\-version
+Help and version.
+.SH FILES
+.TP
+.I /usr/share/doc/clockface/clockface.example.toml
+Annotated example configuration.
+.TP
+.I ~/.config/clockface/clockface.toml
+Usual location of the settings file (pass it with \fB\-\-config\fR).
+.SH SEE ALSO
+timewarp(1), /usr/share/doc/clockface/README.md.gz
+.SH AUTHOR
+David L Norris <dave@webaugur.com>
